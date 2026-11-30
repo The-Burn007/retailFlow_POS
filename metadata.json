@@ -1,0 +1,6 @@
+{
+  "name": "RetailFlow POS",
+  "description": "Offline-first retail point of sale and inventory management foundation for a single retail shop in Spain (EUR, ES/EN).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,76 @@
+import type { InputHTMLAttributes, SelectHTMLAttributes } from 'react';
+
+interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
+  label: string;
+  id: string;
+  hint?: string;
+  error?: string;
+}
+
+export function TextField({
+  label,
+  id,
+  hint,
+  error,
+  className = '',
+  ...rest
+}: TextFieldProps) {
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="block text-sm font-medium text-ink">
+        {label}
+      </label>
+      <input
+        id={id}
+        aria-invalid={error ? 'true' : undefined}
+        className={`w-full min-h-11 rounded-[10px] border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-ink-muted/70 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${
+          error ? 'border-status-danger' : 'border-line hover:border-[#cfc9be]'
+        } ${className}`}
+        {...rest}
+      />
+      {error ? (
+        <p role="alert" className="text-xs font-medium text-status-danger">
+          {error}
+        </p>
+      ) : hint ? (
+        <p className="text-xs text-ink-muted">{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+interface SelectFieldProps extends SelectHTMLAttributes<HTMLSelectElement> {
+  label: string;
+  id: string;
+  options: Array<{ value: string; label: string }>;
+  hint?: string;
+}
+
+export function SelectField({
+  label,
+  id,
+  options,
+  hint,
+  className = '',
+  ...rest
+}: SelectFieldProps) {
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="block text-sm font-medium text-ink">
+        {label}
+      </label>
+      <select
+        id={id}
+        className={`w-full min-h-11 rounded-lg border border-line bg-surface px-3.5 py-2 text-sm text-ink transition-colors duration-150 hover:border-[#cfc9be] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${className}`}
+        {...rest}
+      >
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      {hint ? <p className="text-xs text-ink-muted">{hint}</p> : null}
+    </div>
+  );
+}

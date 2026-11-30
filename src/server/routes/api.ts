@@ -1,0 +1,2903 @@
+import type { FastifyInstance } from 'fastify';
+import * as defaultRepos from '../../db/repositories.ts';
+import { createAuthGuards } from '../auth-guard.ts';
+import {
+  generateResetToken,
+  generateSessionToken,
+  generateStaffUid,
+  getResetTokenTtlMs,
+  getSessionTtlMs,
+  hashOpaqueToken,
+  hashPassword,
+  verifyPassword,
+} from '../crypto.ts';
+import { AuthRateLimiter } from '../rate-limit.ts';
+import {
+  addSalePaymentSchema,
+  cancelSaleSchema,
+  categoryInputSchema,
+  changePasswordSchema,
+  createSaleDraftSchema,
+  createStaffSchema,
+  csvImportSchema,
+  hardwareCashDrawerCommandSchema,
+  hardwareCashDrawerOpenSchema,
+  hardwarePaymentSimulateSchema,
+  hardwarePrintRequestSchema,
+  hardwareTestPrintSchema,
+  imageUploadSchema,
+  ownerSetupSchema,
+  passwordResetConfirmSchema,
+  passwordResetRequestSchema,
+  positiveIntParamSchema,
+  productInputSchema,
+  reconcileSalePaymentSchema,
+  shopUpdateSchema,
+  staffLoginSchema,
+  staffRoleSchema,
+  staffStatusSchema,
+  stockCountInputSchema,
+  stockMovementInputSchema,
+  supplierInputSchema,
+  suspendSaleSchema,
+  syncOfflineCashSalePayloadSchema,
+  syncOperationIdSchema,
+  syncOperationRequestSchema,
+  syncProductUpdatePayloadSchema,
+  syncShopUpdatePayloadSchema,
+  terminalCreateSchema,
+  terminalDevicesUpdateSchema,
+  terminalStatusSchema,
+} from '../validation.ts';
+import {
+  createDefaultPaymentAdapterRegistry,
+  type PaymentAdapterRegistry,
+} from '../payment-adapters.ts';
+import {
+  createDefaultHardwareDeviceRegistry,
+  SimulatedEscPosPrinterAdapter,
+  type HardwareDeviceRegistry,
+} from '../hardware/printer-service.ts';
+import { buildPaymentTerminalDiagnostics } from '../hardware/payment-provider.ts';
+import { requireTrustedHardwareClient } from '../hardware/security.ts';
+import { readProductImage, saveProductImageBase64 } from '../image-storage.ts';
+import {
+  parseAndValidateProductsCsv,
+  serializeProductsToCsv,
+} from '../../shared/csv.ts';
+import { getPermissionsForRole, hasPermission } from '../../shared/permissions.ts';
+import type { DecodedIdToken } from 'firebase-admin/auth';
+
+export type ApiRepositories = typeof defaultRepos;
+
+export interface ApiRouteOptions {
+  repos?: ApiRepositories;
+  verifyFirebaseToken?: (token: string) => Promise<DecodedIdToken>;
+  rateLimiter?: AuthRateLimiter;
+  sessionTtlMs?: number;
+  paymentAdapters?: PaymentAdapterRegistry;
+  hardwareRegistry?: HardwareDeviceRegistry;
+}
+
+export async function registerApiRoutes(
+  app: FastifyInstance,
+  options: ApiRouteOptions = {}
+): Promise<void> {
+  const repos = options.repos ?? defaultRepos;
+  const rateLimiter = options.rateLimiter ?? new AuthRateLimiter();
+  const paymentAdapters = options.paymentAdapters ?? createDefaultPaymentAdapterRegistry();
+  const hardwareRegistry = options.hardwareRegistry ?? createDefaultHardwareDeviceRegistry();
+  const resolveSessionTtlMs = () => options.sessionTtlMs ?? getSessionTtlMs();
+
+  const { requireAuth, requirePermission } = createAuthGuards({
+    findSessionByTokenHash: repos.findSessionByTokenHash,
+    syncAuthenticatedStaff: repos.syncAuthenticatedStaff,
+    recordActivityLog: repos.recordActivityLog,
+    verifyFirebaseToken: options.verifyFirebaseToken,
+  });
+
+  // ---------------------------------------------------------------------------
+  // Public Health & First-Owner Setup Status (no sensitive user/DB details)
+  // ---------------------------------------------------------------------------
+  app.get('/api/health', async () => {
+    return { status: 'ok', service: 'retailflow-pos' };
+  });
+
+  app.get('/api/auth/setup-status', async (_request, reply) => {
+    try {
+      const ownerExists = await repos.hasActiveOwner();
+      return { requiresOwnerSetup: !ownerExists };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to check setup status';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Requirement 9: Secure One-Time First-Owner Setup (locks once claimed)
+  // ---------------------------------------------------------------------------
+  app.post('/api/auth/setup-owner', async (request, reply) => {
+    const limit = rateLimiter.checkAndConsume(`setup:${request.ip}`);
+    if (!limit.allowed) {
+      return reply
+        .code(429)
+        .header('Retry-After', String(limit.retryAfterSec))
+        .send({ error: 'Too many setup attempts. Please wait and try again.' });
+    }
+
+    const parsed = ownerSetupSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: 'Invalid owner setup payload',
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    try {
+      const ownerExists = await repos.hasActiveOwner();
+      if (ownerExists) {
+        return reply.code(409).send({
+          error: 'Initial owner setup has already been completed.',
+          code: 'OWNER_ALREADY_EXISTS',
+        });
+      }
+
+      const passwordHash = await hashPassword(parsed.data.password);
+      const owner = await repos.createFirstOwner({
+        uid: generateStaffUid(),
+        email: parsed.data.email,
+        displayName: parsed.data.displayName,
+        passwordHash,
+        shopName: parsed.data.shopName,
+        preferredLocale: parsed.data.preferredLocale,
+      });
+
+      if (!owner) {
+        return reply.code(409).send({
+          error: 'Initial owner setup has already been completed.',
+          code: 'OWNER_ALREADY_EXISTS',
+        });
+      }
+
+      const shop = await repos.ensureShopBootstrap();
+      const defaultTerminal = await repos.findTerminalByCode('TERM-01');
+      const { rawToken, tokenHash } = generateSessionToken();
+      const expiresAt = new Date(Date.now() + resolveSessionTtlMs());
+
+      const session = await repos.createStaffSession({
+        staffUserId: owner.id,
+        terminalId: defaultTerminal?.id ?? null,
+        tokenHash,
+        expiresAt,
+        userAgent: String(request.headers['user-agent'] ?? ''),
+        ipAddress: request.ip,
+      });
+
+      await repos.recordActivityLog({
+        shopId: shop.id,
+        actorStaffId: owner.id,
+        actorEmail: owner.email,
+        actorRole: owner.role,
+        action: 'owner.setup',
+        targetType: 'staff',
+        targetId: String(owner.id),
+        metadata: { terminalCode: defaultTerminal?.code ?? null },
+        ipAddress: request.ip,
+      });
+
+      return reply.code(201).send({
+        token: rawToken,
+        session,
+        staff: owner,
+        shop,
+        permissions: getPermissionsForRole(owner.role),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to complete owner setup';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Requirement 1 & 5: Secure Staff Login / Logout with Session Expiry
+  // ---------------------------------------------------------------------------
+  app.post('/api/auth/login', async (request, reply) => {
+    const parsed = staffLoginSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: 'Invalid login credentials format',
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const rateKey = `login:${request.ip}:${parsed.data.email}`;
+    const limit = rateLimiter.checkAndConsume(rateKey);
+    if (!limit.allowed) {
+      return reply
+        .code(429)
+        .header('Retry-After', String(limit.retryAfterSec))
+        .send({ error: 'Too many sign-in attempts. Please try again later.' });
+    }
+
+    try {
+      const account = await repos.findStaffAuthByEmail(parsed.data.email);
+      if (!account || !account.passwordHash) {
+        await repos.recordActivityLog({
+          actorEmail: parsed.data.email,
+          action: 'auth.login_failed',
+          targetType: 'auth',
+          metadata: { reason: 'invalid_credentials' },
+          ipAddress: request.ip,
+        });
+        return reply.code(401).send({
+          error: 'Invalid email or password',
+          code: 'INVALID_CREDENTIALS',
+        });
+      }
+
+      if (!account.staff.isActive) {
+        await repos.recordActivityLog({
+          shopId: account.staff.shopId,
+          actorStaffId: account.staff.id,
+          actorEmail: account.staff.email,
+          actorRole: account.staff.role,
+          action: 'auth.login_blocked_deactivated',
+          targetType: 'staff',
+          targetId: String(account.staff.id),
+          ipAddress: request.ip,
+        });
+        return reply.code(403).send({
+          error: 'This staff account has been deactivated. Contact the shop owner.',
+          code: 'ACCOUNT_DEACTIVATED',
+        });
+      }
+
+      const valid = await verifyPassword(parsed.data.password, account.passwordHash);
+      if (!valid) {
+        await repos.recordActivityLog({
+          shopId: account.staff.shopId,
+          actorStaffId: account.staff.id,
+          actorEmail: account.staff.email,
+          actorRole: account.staff.role,
+          action: 'auth.login_failed',
+          targetType: 'staff',
+          targetId: String(account.staff.id),
+          metadata: { reason: 'wrong_password' },
+          ipAddress: request.ip,
+        });
+        return reply.code(401).send({
+          error: 'Invalid email or password',
+          code: 'INVALID_CREDENTIALS',
+        });
+      }
+
+      rateLimiter.reset(rateKey);
+
+      const shop = await repos.ensureShopBootstrap();
+      const terminal = parsed.data.terminalCode
+        ? await repos.findTerminalByCode(parsed.data.terminalCode)
+        : await repos.findTerminalByCode('TERM-01');
+
+      if (parsed.data.terminalCode && (!terminal || terminal.status !== 'active')) {
+        return reply.code(400).send({
+          error: 'Selected checkout terminal is unavailable or inactive.',
+          code: 'INVALID_TERMINAL',
+        });
+      }
+
+      const { rawToken, tokenHash } = generateSessionToken();
+      const expiresAt = new Date(Date.now() + resolveSessionTtlMs());
+
+      const session = await repos.createStaffSession({
+        staffUserId: account.staff.id,
+        terminalId: terminal?.id ?? null,
+        tokenHash,
+        expiresAt,
+        userAgent: String(request.headers['user-agent'] ?? ''),
+        ipAddress: request.ip,
+      });
+
+      await repos.recordActivityLog({
+        shopId: shop.id,
+        actorStaffId: account.staff.id,
+        actorEmail: account.staff.email,
+        actorRole: account.staff.role,
+        action: 'auth.login',
+        targetType: 'session',
+        targetId: String(session.id),
+        metadata: { terminalCode: terminal?.code ?? null },
+        ipAddress: request.ip,
+      });
+
+      return {
+        token: rawToken,
+        session,
+        staff: account.staff,
+        shop,
+        permissions: getPermissionsForRole(account.staff.role),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Sign-in failed';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  app.post('/api/auth/logout', { preHandler: [requireAuth] }, async (request) => {
+    const staff = request.staffUser!;
+    if (request.sessionTokenHash) {
+      await repos.revokeSessionByTokenHash(request.sessionTokenHash);
+    }
+
+    await repos.recordActivityLog({
+      shopId: staff.shopId,
+      actorStaffId: staff.id,
+      actorEmail: staff.email,
+      actorRole: staff.role,
+      action: 'auth.logout',
+      targetType: 'session',
+      targetId: String(request.sessionInfo?.id ?? ''),
+      ipAddress: request.ip,
+    });
+
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------------------
+  // Requirement 2: Password Reset & Authenticated Password Change
+  // ---------------------------------------------------------------------------
+  app.post('/api/auth/password-reset/request', async (request, reply) => {
+    const limit = rateLimiter.checkAndConsume(`reset-req:${request.ip}`);
+    if (!limit.allowed) {
+      return reply
+        .code(429)
+        .header('Retry-After', String(limit.retryAfterSec))
+        .send({ error: 'Too many password reset requests. Please try again later.' });
+    }
+
+    const parsed = passwordResetRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Enter a valid email address.' });
+    }
+
+    try {
+      const found = await repos.findStaffAuthByEmail(parsed.data.email);
+      if (found && found.staff.isActive) {
+        await repos.recordActivityLog({
+          shopId: found.staff.shopId,
+          actorStaffId: found.staff.id,
+          actorEmail: found.staff.email,
+          actorRole: found.staff.role,
+          action: 'auth.password_reset_requested',
+          targetType: 'staff',
+          targetId: String(found.staff.id),
+          ipAddress: request.ip,
+        });
+      }
+      // Generic response prevents account enumeration
+      return {
+        accepted: true,
+        message:
+          'If an active staff account matches this email, the request has been recorded for the shop owner to issue a one-time reset code.',
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to process reset request';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  app.post('/api/auth/password-reset/confirm', async (request, reply) => {
+    const limit = rateLimiter.checkAndConsume(`reset-confirm:${request.ip}`);
+    if (!limit.allowed) {
+      return reply
+        .code(429)
+        .header('Retry-After', String(limit.retryAfterSec))
+        .send({ error: 'Too many reset attempts. Please wait and try again.' });
+    }
+
+    const parsed = passwordResetConfirmSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: 'Invalid reset code or password does not meet strength requirements.',
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    try {
+      const tokenHash = hashOpaqueToken(parsed.data.token);
+      const newHash = await hashPassword(parsed.data.newPassword);
+      const staff = await repos.consumePasswordResetToken(tokenHash, newHash);
+
+      if (!staff) {
+        return reply.code(400).send({
+          error: 'Reset code is invalid, already used, or expired.',
+          code: 'INVALID_RESET_TOKEN',
+        });
+      }
+
+      await repos.recordActivityLog({
+        shopId: staff.shopId,
+        actorStaffId: staff.id,
+        actorEmail: staff.email,
+        actorRole: staff.role,
+        action: 'auth.password_reset_completed',
+        targetType: 'staff',
+        targetId: String(staff.id),
+        ipAddress: request.ip,
+      });
+
+      return { ok: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Password reset failed';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  app.post('/api/auth/change-password', { preHandler: [requireAuth] }, async (request, reply) => {
+    const parsed = changePasswordSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: 'Invalid password change request',
+        details: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const actor = request.staffUser!;
+    try {
+      const current = await repos.findStaffAuthById(actor.id);
+      if (!current || !current.passwordHash) {
+        return reply.code(400).send({
+          error: 'Password sign-in is not configured for this account.',
+        });
+      }
+
+      const matches = await verifyPassword(parsed.data.currentPassword, current.passwordHash);
+      if (!matches) {
+        return reply.code(401).send({ error: 'Current password is incorrect.' });
+      }
+
+      const nextHash = await hashPassword(parsed.data.newPassword);
+      await repos.updateStaffPassword(actor.id, nextHash, false);
+
+      await repos.recordActivityLog({
+        shopId: actor.shopId,
+        actorStaffId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'auth.password_changed',
+        targetType: 'staff',
+        targetId: String(actor.id),
+        ipAddress: request.ip,
+      });
+
+      return { ok: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to change password';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Session Profile & Permissions
+  // ---------------------------------------------------------------------------
+  app.get('/api/me', { preHandler: [requireAuth] }, async (request, reply) => {
+    try {
+      const shop = await repos.ensureShopBootstrap();
+      const staff = request.staffUser!;
+      return {
+        staff,
+        shop,
+        session: request.sessionInfo ?? null,
+        permissions: getPermissionsForRole(staff.role),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load profile';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Dashboard (OWNER + MANAGER only; CASHIER denied on backend)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/dashboard',
+    { preHandler: [requireAuth, requirePermission('dashboard:view')] },
+    async (_request, reply) => {
+      try {
+        return await repos.getDashboardSummary();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load dashboard';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Shop Configuration (Read: authenticated; Update: OWNER only)
+  // ---------------------------------------------------------------------------
+  app.get('/api/shop', { preHandler: [requireAuth] }, async (_request, reply) => {
+    try {
+      return await repos.ensureShopBootstrap();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load shop';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  app.put(
+    '/api/shop',
+    { preHandler: [requireAuth, requirePermission('shop:update')] },
+    async (request, reply) => {
+      const parsed = shopUpdateSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid shop configuration payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      try {
+        const updated = await repos.updateShopProfile(parsed.data);
+        const actor = request.staffUser!;
+        await repos.recordActivityLog({
+          shopId: updated.id,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'shop.updated',
+          targetType: 'shop',
+          targetId: String(updated.id),
+          ipAddress: request.ip,
+        });
+        return updated;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to update shop';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Requirement 7: Checkout Terminals (Read: all roles; Register/Manage: OWNER)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/terminals',
+    { preHandler: [requireAuth, requirePermission('terminals:view')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listTerminals();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load terminals';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/terminals',
+    { preHandler: [requireAuth, requirePermission('terminals:register')] },
+    async (request, reply) => {
+      const parsed = terminalCreateSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid terminal payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      try {
+        const created = await repos.createTerminal(parsed.data);
+        const actor = request.staffUser!;
+        await repos.recordActivityLog({
+          shopId: created.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'terminal.registered',
+          targetType: 'terminal',
+          targetId: created.code,
+          metadata: { name: created.name },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(created);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to create terminal';
+        return reply.code(409).send({ error: message });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/terminals/:id/status',
+    { preHandler: [requireAuth, requirePermission('terminals:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = terminalStatusSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({ error: 'Invalid terminal status request' });
+      }
+      try {
+        const updated = await repos.updateTerminalStatus(idParsed.data, bodyParsed.data.status);
+        if (!updated) {
+          return reply.code(404).send({ error: 'Terminal not found' });
+        }
+        const actor = request.staffUser!;
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'terminal.status_updated',
+          targetType: 'terminal',
+          targetId: updated.code,
+          metadata: { status: updated.status },
+          ipAddress: request.ip,
+        });
+        return updated;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to update terminal';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/terminals/:id/devices',
+    { preHandler: [requireAuth, requirePermission('terminals:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = terminalDevicesUpdateSchema.safeParse(request.body ?? {});
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid terminal device registration payload',
+          details: bodyParsed.success ? undefined : bodyParsed.error.flatten().fieldErrors,
+        });
+      }
+      try {
+        const updated = await repos.updateTerminalDevices(idParsed.data, bodyParsed.data);
+        if (!updated) {
+          return reply.code(404).send({ error: 'Terminal not found' });
+        }
+        const actor = request.staffUser!;
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'terminal.devices_updated',
+          targetType: 'terminal',
+          targetId: updated.code,
+          metadata: {
+            assignedPrinterAdapterId: updated.deviceRegistration?.assignedPrinterAdapterId ?? null,
+            assignedPrinterName: updated.deviceRegistration?.assignedPrinterName ?? null,
+            cashDrawerAdapterId: updated.deviceRegistration?.cashDrawerAdapterId ?? null,
+            cashDrawerEnabled: updated.deviceRegistration?.cashDrawerEnabled ?? false,
+            cardAdapterId: updated.deviceRegistration?.cardAdapterId ?? 'external_bank_terminal',
+          },
+          ipAddress: request.ip,
+        });
+        return updated;
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Unable to update terminal device registrations';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Requirement 3 & 4: Staff Management (View: OWNER + MANAGER; Manage: OWNER)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/staff',
+    { preHandler: [requireAuth, requirePermission('staff:view')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listStaff();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load staff';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/staff',
+    { preHandler: [requireAuth, requirePermission('staff:manage')] },
+    async (request, reply) => {
+      const parsed = createStaffSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid staff creation payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      try {
+        const passwordHash = await hashPassword(parsed.data.temporaryPassword);
+        const created = await repos.createStaffAccount({
+          uid: generateStaffUid(),
+          email: parsed.data.email,
+          displayName: parsed.data.displayName,
+          role: parsed.data.role,
+          preferredLocale: parsed.data.preferredLocale,
+          passwordHash,
+          mustChangePassword: true,
+        });
+
+        const actor = request.staffUser!;
+        await repos.recordActivityLog({
+          shopId: created.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'staff.created',
+          targetType: 'staff',
+          targetId: String(created.id),
+          metadata: { email: created.email, role: created.role },
+          ipAddress: request.ip,
+        });
+
+        return reply.code(201).send(created);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to create staff account';
+        return reply.code(409).send({ error: message });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/staff/:id/role',
+    { preHandler: [requireAuth, requirePermission('staff:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = staffRoleSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({ error: 'Invalid staff role request' });
+      }
+
+      const actor = request.staffUser!;
+      try {
+        const target = await repos.findStaffById(idParsed.data);
+        if (!target) {
+          return reply.code(404).send({ error: 'Staff member not found' });
+        }
+
+        if (target.role === 'owner' && bodyParsed.data.role !== 'owner') {
+          const ownersCount = await repos.countActiveOwners();
+          if (ownersCount <= 1) {
+            return reply.code(400).send({
+              error: 'Cannot demote the last active shop owner.',
+              code: 'LAST_OWNER_PROTECTED',
+            });
+          }
+        }
+
+        const updated = await repos.updateStaffRole(idParsed.data, bodyParsed.data.role);
+        if (!updated) {
+          return reply.code(404).send({ error: 'Staff member not found' });
+        }
+
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'staff.role_updated',
+          targetType: 'staff',
+          targetId: String(updated.id),
+          metadata: { previousRole: target.role, nextRole: updated.role },
+          ipAddress: request.ip,
+        });
+
+        return updated;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to update role';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/staff/:id/status',
+    { preHandler: [requireAuth, requirePermission('staff:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = staffStatusSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({ error: 'Invalid staff status request' });
+      }
+
+      const actor = request.staffUser!;
+      try {
+        const target = await repos.findStaffById(idParsed.data);
+        if (!target) {
+          return reply.code(404).send({ error: 'Staff member not found' });
+        }
+
+        if (!bodyParsed.data.isActive) {
+          if (target.id === actor.id) {
+            return reply.code(400).send({
+              error: 'You cannot deactivate your own active account.',
+              code: 'SELF_DEACTIVATION_BLOCKED',
+            });
+          }
+          if (target.role === 'owner') {
+            const ownersCount = await repos.countActiveOwners();
+            if (ownersCount <= 1) {
+              return reply.code(400).send({
+                error: 'Cannot deactivate the last active shop owner.',
+                code: 'LAST_OWNER_PROTECTED',
+              });
+            }
+          }
+        }
+
+        const updated = await repos.setStaffActiveState(idParsed.data, bodyParsed.data.isActive);
+        if (!updated) {
+          return reply.code(404).send({ error: 'Staff member not found' });
+        }
+
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: bodyParsed.data.isActive ? 'staff.reactivated' : 'staff.deactivated',
+          targetType: 'staff',
+          targetId: String(updated.id),
+          metadata: { email: updated.email },
+          ipAddress: request.ip,
+        });
+
+        return updated;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to update staff status';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // Owner issues a single-use expiring password reset code for a staff member
+  app.post(
+    '/api/staff/:id/reset-token',
+    { preHandler: [requireAuth, requirePermission('staff:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid staff ID' });
+      }
+
+      const actor = request.staffUser!;
+      try {
+        const target = await repos.findStaffById(idParsed.data);
+        if (!target) {
+          return reply.code(404).send({ error: 'Staff member not found' });
+        }
+        if (!target.isActive) {
+          return reply.code(400).send({
+            error: 'Reactivate this staff member before issuing a password reset code.',
+          });
+        }
+
+        const { rawToken, tokenHash } = generateResetToken();
+        const expiresAt = new Date(Date.now() + getResetTokenTtlMs());
+        const stored = await repos.storePasswordResetToken({
+          staffUserId: target.id,
+          issuedByStaffId: actor.id,
+          tokenHash,
+          expiresAt,
+        });
+
+        await repos.recordActivityLog({
+          shopId: target.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'staff.reset_token_issued',
+          targetType: 'staff',
+          targetId: String(target.id),
+          metadata: { targetEmail: target.email, expiresAt: stored.expiresAt },
+          ipAddress: request.ip,
+        });
+
+        return reply.code(201).send({
+          staffId: target.id,
+          email: target.email,
+          resetToken: rawToken,
+          expiresAt: stored.expiresAt,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to issue reset token';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Requirement 6: User Activity Logs (OWNER: all logs; MANAGER/CASHIER: own)
+  // ---------------------------------------------------------------------------
+  app.get('/api/activity-logs', { preHandler: [requireAuth] }, async (request, reply) => {
+    const actor = request.staffUser!;
+    const query = request.query as { limit?: string };
+    const limit = query.limit ? Number.parseInt(query.limit, 10) : 50;
+
+    try {
+      const canViewAll = actor.role === 'owner';
+      const logs = await repos.listActivityLogs({
+        limit: Number.isFinite(limit) ? limit : 50,
+        actorStaffId: canViewAll ? undefined : actor.id,
+      });
+      return {
+        scope: canViewAll ? 'all' : 'self',
+        items: logs,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load activity logs';
+      return reply.code(500).send({ error: message });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Product Catalog (Read: all roles; Write: OWNER + MANAGER; CASHIER denied)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/products',
+    { preHandler: [requireAuth, requirePermission('products:read')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listProducts();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load products';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/products/paginated',
+    { preHandler: [requireAuth, requirePermission('products:read')] },
+    async (request, reply) => {
+      const q = request.query as {
+        search?: string;
+        category?: string;
+        subcategory?: string;
+        supplierId?: string;
+        status?: 'all' | 'active' | 'inactive';
+        stockFilter?: 'all' | 'low' | 'out' | 'damaged';
+        page?: string;
+        pageSize?: string;
+      };
+      try {
+        return await repos.listProductsPaginated({
+          search: q.search,
+          category: q.category,
+          subcategory: q.subcategory,
+          supplierId: q.supplierId ? Number.parseInt(q.supplierId, 10) : undefined,
+          status: q.status,
+          stockFilter: q.stockFilter,
+          page: q.page ? Number.parseInt(q.page, 10) : 1,
+          pageSize: q.pageSize ? Number.parseInt(q.pageSize, 10) : 20,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load products';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/products/export',
+    { preHandler: [requireAuth, requirePermission('products:read')] },
+    async (_request, reply) => {
+      try {
+        const allProducts = await repos.listProducts();
+        const csv = serializeProductsToCsv(allProducts);
+        return reply
+          .header('Content-Type', 'text/csv; charset=utf-8')
+          .header('Content-Disposition', 'attachment; filename="retailflow-products.csv"')
+          .header('X-Content-Type-Options', 'nosniff')
+          .send(csv);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to export CSV';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/products/import',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const parsed = csvImportSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid CSV import payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const validation = parseAndValidateProductsCsv(parsed.data.csvText);
+      if (validation.rows.length === 0) {
+        return reply.code(400).send({
+          error: validation.errors[0]?.message ?? 'No valid product rows found in CSV.',
+          errors: validation.errors,
+        });
+      }
+
+      const actor = request.staffUser!;
+      try {
+        const result = await repos.importProductsBatch(
+          validation.rows,
+          parsed.data.updateExistingBySku,
+          { staffId: actor.id, email: actor.email }
+        );
+        const combinedErrors = [...validation.errors, ...result.errors];
+
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'products.csv_imported',
+          targetType: 'catalog',
+          targetId: 'csv',
+          metadata: {
+            importedCount: result.importedCount,
+            updatedCount: result.updatedCount,
+            skippedCount: result.skippedCount + validation.errors.length,
+          },
+          ipAddress: request.ip,
+        });
+
+        return reply.code(200).send({
+          importedCount: result.importedCount,
+          updatedCount: result.updatedCount,
+          skippedCount: result.skippedCount + validation.errors.length,
+          errors: combinedErrors,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to import products';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/products',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const parsed = productInputSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid product payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const created = await repos.createProductWithDetails(parsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+        });
+        await repos.recordActivityLog({
+          shopId: created.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'product.created',
+          targetType: 'product',
+          targetId: created.sku,
+          metadata: { productId: created.id, name: created.name },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(created);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to create product';
+        return reply.code(409).send({ error: message });
+      }
+    }
+  );
+
+  app.put(
+    '/api/products/:id',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = productInputSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid product update request',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const updated = await repos.updateProductWithDetails(idParsed.data, bodyParsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+        });
+        if (!updated) {
+          return reply.code(404).send({ error: 'Product not found' });
+        }
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'product.updated',
+          targetType: 'product',
+          targetId: updated.sku,
+          metadata: { productId: updated.id },
+          ipAddress: request.ip,
+        });
+        return updated;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to update product';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/products/:id',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid product ID' });
+      }
+      const actor = request.staffUser!;
+      try {
+        const deleted = await repos.deleteProduct(idParsed.data);
+        if (!deleted) {
+          return reply.code(404).send({ error: 'Product not found' });
+        }
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'product.deleted',
+          targetType: 'product',
+          targetId: String(idParsed.data),
+          ipAddress: request.ip,
+        });
+        return reply.code(204).send();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to delete product';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Product Image Uploads (Magic-byte validated PNG/JPEG/WebP, 2 MB cap)
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/uploads/product-images',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const parsed = imageUploadSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'Invalid image payload.' });
+      }
+      try {
+        const saved = await saveProductImageBase64(parsed.data.imageData);
+        return reply.code(201).send(saved);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Image upload failed.';
+        return reply.code(400).send({ error: message });
+      }
+    }
+  );
+
+  app.get('/api/uploads/product-images/:filename', async (request, reply) => {
+    const params = request.params as { filename?: string };
+    const found = params.filename ? await readProductImage(params.filename) : null;
+    if (!found) {
+      return reply.code(404).send({ error: 'Image not found' });
+    }
+    return reply
+      .header('Content-Type', found.mimeType)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'public, max-age=31536000, immutable')
+      .send(found.buffer);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Categories & Subcategories Management
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/categories',
+    { preHandler: [requireAuth, requirePermission('products:read')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listCategories();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load categories';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/categories',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const parsed = categoryInputSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid category payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      try {
+        const created = await repos.createCategory(parsed.data);
+        return reply.code(201).send(created);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to create category';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.put(
+    '/api/categories/:id',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = categoryInputSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({ error: 'Invalid category update payload' });
+      }
+      try {
+        const updated = await repos.updateCategory(idParsed.data, bodyParsed.data);
+        if (!updated) return reply.code(404).send({ error: 'Category not found' });
+        return updated;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to update category';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/categories/:id',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) return reply.code(400).send({ error: 'Invalid category ID' });
+      try {
+        const deleted = await repos.deleteCategory(idParsed.data);
+        if (!deleted) return reply.code(404).send({ error: 'Category not found' });
+        return reply.code(204).send();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to delete category';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Suppliers Management
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/suppliers',
+    { preHandler: [requireAuth, requirePermission('products:read')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listSuppliers();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load suppliers';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/suppliers',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const parsed = supplierInputSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid supplier payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      try {
+        const created = await repos.createSupplier(parsed.data);
+        return reply.code(201).send(created);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to create supplier';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.put(
+    '/api/suppliers/:id',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = supplierInputSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({ error: 'Invalid supplier update payload' });
+      }
+      try {
+        const updated = await repos.updateSupplier(idParsed.data, bodyParsed.data);
+        if (!updated) return reply.code(404).send({ error: 'Supplier not found' });
+        return updated;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to update supplier';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/suppliers/:id',
+    { preHandler: [requireAuth, requirePermission('products:write')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) return reply.code(400).send({ error: 'Invalid supplier ID' });
+      try {
+        const deleted = await repos.deleteSupplier(idParsed.data);
+        if (!deleted) return reply.code(404).send({ error: 'Supplier not found' });
+        return reply.code(204).send();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to delete supplier';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Atomic Inventory Management: Movements, Damaged Goods, Stock Counts & Valuation
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/inventory/valuation',
+    { preHandler: [requireAuth, requirePermission('inventory:manage')] },
+    async (_request, reply) => {
+      try {
+        return await repos.getStockValuation();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to calculate valuation';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/inventory/movements',
+    { preHandler: [requireAuth, requirePermission('inventory:manage')] },
+    async (request, reply) => {
+      const q = request.query as {
+        productId?: string;
+        movementType?: string;
+        page?: string;
+        pageSize?: string;
+      };
+      try {
+        return await repos.listStockMovements({
+          productId: q.productId ? Number.parseInt(q.productId, 10) : undefined,
+          movementType: q.movementType,
+          page: q.page ? Number.parseInt(q.page, 10) : 1,
+          pageSize: q.pageSize ? Number.parseInt(q.pageSize, 10) : 25,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to load stock movement history';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/inventory/movements',
+    { preHandler: [requireAuth, requirePermission('inventory:manage')] },
+    async (request, reply) => {
+      const parsed = stockMovementInputSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid stock movement payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const result = await repos.recordStockMovement(parsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+        });
+        await repos.recordActivityLog({
+          shopId: result.product.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: `inventory.${parsed.data.movementType}`,
+          targetType: 'product',
+          targetId: result.product.sku,
+          metadata: {
+            delta: result.movement.quantityDelta,
+            before: result.movement.quantityBefore,
+            after: result.movement.quantityAfter,
+            reason: result.movement.reason,
+          },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to record stock movement';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/inventory/counts',
+    { preHandler: [requireAuth, requirePermission('inventory:manage')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listStockCounts(25);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load stock counts';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/inventory/counts',
+    { preHandler: [requireAuth, requirePermission('inventory:manage')] },
+    async (request, reply) => {
+      const parsed = stockCountInputSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid stock count payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const count = await repos.submitStockCount(parsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+        });
+        await repos.recordActivityLog({
+          shopId: count.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'inventory.stock_count',
+          targetType: 'stock_count',
+          targetId: count.referenceCode,
+          metadata: {
+            itemsCounted: count.totalItemsCounted,
+            varianceUnits: count.totalVarianceUnits,
+          },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(count);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to save stock count';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // POS Checkout Engine, Payment Adapters, Suspended Carts & Sales History
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/pos/adapters',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async () => {
+      return paymentAdapters.listAdapterInfo();
+    }
+  );
+
+  app.get(
+    '/api/sales/suspended',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listSuspendedSales();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load suspended carts';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sales/suspended',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async (request, reply) => {
+      const parsed = suspendSaleSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid suspended cart payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const created = await repos.createSuspendedSale(parsed.data, {
+          staffId: actor.id,
+          displayName: actor.displayName,
+          email: actor.email,
+          terminalId: request.sessionInfo?.terminalId ?? null,
+        });
+        await repos.recordActivityLog({
+          shopId: created.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'sale.suspended',
+          targetType: 'suspended_sale',
+          targetId: created.referenceCode,
+          metadata: { itemCount: created.items.length, subtotalCents: created.subtotalCents },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(created);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to suspend cart';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sales/suspended/:id/resume',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid suspended sale ID' });
+      }
+      try {
+        const resumed = await repos.resumeSuspendedSale(idParsed.data);
+        if (!resumed) {
+          return reply.code(404).send({ error: 'Suspended cart not found or already resumed' });
+        }
+        return resumed;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to resume cart';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/sales/suspended/:id',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid suspended sale ID' });
+      }
+      try {
+        const discarded = await repos.discardSuspendedSale(idParsed.data);
+        if (!discarded) {
+          return reply.code(404).send({ error: 'Suspended cart not found' });
+        }
+        return reply.code(204).send();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to discard cart';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/sales',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async (request, reply) => {
+      const actor = request.staffUser!;
+      const q = request.query as {
+        search?: string;
+        status?: string;
+        paymentMethod?: string;
+        terminalId?: string;
+        dateFrom?: string;
+        dateTo?: string;
+        page?: string;
+        pageSize?: string;
+      };
+      const canViewAllSales = hasPermission(actor.role, 'sales:view');
+      try {
+        return await repos.listSalesPaginated({
+          search: q.search,
+          status: q.status,
+          paymentMethod: q.paymentMethod,
+          terminalId: q.terminalId ? Number.parseInt(q.terminalId, 10) : undefined,
+          staffUserId: canViewAllSales ? undefined : actor.id,
+          dateFrom: q.dateFrom,
+          dateTo: q.dateTo,
+          page: q.page ? Number.parseInt(q.page, 10) : 1,
+          pageSize: q.pageSize ? Number.parseInt(q.pageSize, 10) : 20,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load sales history';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sales',
+    { preHandler: [requireAuth, requirePermission('sales:create_own')] },
+    async (request, reply) => {
+      const parsed = createSaleDraftSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid sale draft payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const result = await repos.createOrGetSaleDraft(parsed.data, {
+          staffId: actor.id,
+          displayName: actor.displayName,
+          email: actor.email,
+          terminalId: request.sessionInfo?.terminalId ?? null,
+        });
+        return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to create sale draft';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/sales/:id',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid sale ID' });
+      }
+      const actor = request.staffUser!;
+      try {
+        const sale = await repos.getSaleById(idParsed.data);
+        if (!sale) {
+          return reply.code(404).send({ error: 'Sale not found' });
+        }
+        if (!hasPermission(actor.role, 'sales:view') && sale.staffUserId !== actor.id) {
+          return reply.code(403).send({
+            error: 'You do not have permission to view another cashier’s transaction.',
+            code: 'PERMISSION_DENIED',
+          });
+        }
+        return sale;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load sale';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sales/:id/payments',
+    { preHandler: [requireAuth, requirePermission('sales:create_own')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = addSalePaymentSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid payment payload',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const existingSale = await repos.getSaleById(idParsed.data);
+        if (!existingSale) {
+          return reply.code(404).send({ error: 'Sale not found' });
+        }
+        if (!hasPermission(actor.role, 'sales:view') && existingSale.staffUserId !== actor.id) {
+          return reply.code(403).send({
+            error: 'You can only process payments for your own active checkout ticket.',
+            code: 'PERMISSION_DENIED',
+          });
+        }
+
+        const result = await repos.recordSalePayment(
+          idParsed.data,
+          bodyParsed.data,
+          {
+            staffId: actor.id,
+            displayName: actor.displayName,
+            email: actor.email,
+            terminalId: request.sessionInfo?.terminalId ?? null,
+          },
+          paymentAdapters
+        );
+
+        if (!result.idempotentReplay && result.payment.status !== 'approved') {
+          await repos.recordActivityLog({
+            shopId: result.sale.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: `payment.${result.payment.status}`,
+            targetType: 'sale',
+            targetId: result.sale.saleNumber,
+            metadata: {
+              paymentId: result.payment.id,
+              method: result.payment.method,
+              adapterId: result.payment.adapterId,
+              amountCents: result.payment.amountCents,
+              providerReference: result.payment.providerReference,
+            },
+            ipAddress: request.ip,
+          });
+        }
+
+        return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to record payment';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sales/:id/payments/:paymentId/reconcile',
+    { preHandler: [requireAuth, requirePermission('sales:create_own')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string; paymentId?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const paymentIdParsed = positiveIntParamSchema.safeParse(params.paymentId);
+      const bodyParsed = reconcileSalePaymentSchema.safeParse(request.body);
+      if (!idParsed.success || !paymentIdParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid payment reconciliation request',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const existingSale = await repos.getSaleById(idParsed.data);
+        if (!existingSale) {
+          return reply.code(404).send({ error: 'Sale not found' });
+        }
+        if (!hasPermission(actor.role, 'sales:view') && existingSale.staffUserId !== actor.id) {
+          return reply.code(403).send({
+            error: 'You can only reconcile payments on your own active checkout ticket.',
+            code: 'PERMISSION_DENIED',
+          });
+        }
+
+        const result = await repos.reconcileSalePayment(
+          idParsed.data,
+          paymentIdParsed.data,
+          bodyParsed.data,
+          {
+            staffId: actor.id,
+            displayName: actor.displayName,
+            email: actor.email,
+            terminalId: request.sessionInfo?.terminalId ?? null,
+          },
+          paymentAdapters
+        );
+
+        await repos.recordActivityLog({
+          shopId: result.sale.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: `payment.reconciled_${result.payment.status}`,
+          targetType: 'sale',
+          targetId: result.sale.saleNumber,
+          metadata: {
+            paymentId: result.payment.id,
+            action: bodyParsed.data.action,
+            providerReference: result.payment.providerReference,
+          },
+          ipAddress: request.ip,
+        });
+
+        return result;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to reconcile payment';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sales/:id/confirm',
+    { preHandler: [requireAuth, requirePermission('sales:create_own')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid sale ID' });
+      }
+      const actor = request.staffUser!;
+      try {
+        const existingSale = await repos.getSaleById(idParsed.data);
+        if (!existingSale) {
+          return reply.code(404).send({ error: 'Sale not found' });
+        }
+        if (!hasPermission(actor.role, 'sales:view') && existingSale.staffUserId !== actor.id) {
+          return reply.code(403).send({
+            error: 'You can only confirm your own active checkout ticket.',
+            code: 'PERMISSION_DENIED',
+          });
+        }
+
+        const result = await repos.confirmSale(idParsed.data, {
+          staffId: actor.id,
+          displayName: actor.displayName,
+          email: actor.email,
+          terminalId: request.sessionInfo?.terminalId ?? null,
+        });
+
+        if (!result.idempotentReplay) {
+          await repos.recordActivityLog({
+            shopId: result.sale.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'sale.completed',
+            targetType: 'sale',
+            targetId: result.sale.saleNumber,
+            metadata: {
+              totalCents: result.sale.totalCents,
+              paymentMethod: result.sale.paymentMethod,
+              terminalCode: result.sale.terminalCodeSnapshot,
+              itemCount: result.sale.items.length,
+            },
+            ipAddress: request.ip,
+          });
+        }
+
+        return result;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to complete sale';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sales/:id/cancel',
+    { preHandler: [requireAuth, requirePermission('sales:create_own')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = cancelSaleSchema.safeParse(request.body ?? {});
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({ error: 'Invalid cancellation request' });
+      }
+      const actor = request.staffUser!;
+      try {
+        const existingSale = await repos.getSaleById(idParsed.data);
+        if (!existingSale) {
+          return reply.code(404).send({ error: 'Sale not found' });
+        }
+        if (!hasPermission(actor.role, 'sales:view') && existingSale.staffUserId !== actor.id) {
+          return reply.code(403).send({
+            error: 'You can only cancel your own uncompleted checkout ticket.',
+            code: 'PERMISSION_DENIED',
+          });
+        }
+
+        const result = await repos.cancelSale(
+          idParsed.data,
+          bodyParsed.data.reason,
+          {
+            staffId: actor.id,
+            displayName: actor.displayName,
+            email: actor.email,
+            terminalId: request.sessionInfo?.terminalId ?? null,
+          },
+          paymentAdapters
+        );
+
+        if (!result.idempotentReplay) {
+          await repos.recordActivityLog({
+            shopId: result.sale.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'sale.cancelled',
+            targetType: 'sale',
+            targetId: result.sale.saleNumber,
+            metadata: { reason: result.sale.cancellationReason },
+            ipAddress: request.ip,
+          });
+        }
+
+        return result;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to cancel sale';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Hardware Device Abstraction APIs (Authenticated + Trusted Client Guarded)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/hardware/status',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (_request, reply) => {
+      try {
+        return await hardwareRegistry.getSystemSnapshot();
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to inspect hardware status';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/hardware/printer/availability',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (request, reply) => {
+      const q = request.query as { adapterId?: string };
+      try {
+        if (q.adapterId) {
+          const adapter = hardwareRegistry.getPrinterAdapter(q.adapterId);
+          return await adapter.checkAvailability();
+        }
+        return await hardwareRegistry.listPrinterAvailability();
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to check printer availability';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hardware/printer/print',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (request, reply) => {
+      const parsed = hardwarePrintRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid hardware receipt print payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const actor = request.staffUser!;
+      try {
+        const adapter = hardwareRegistry.getPrinterAdapter(parsed.data.adapterId);
+        const result =
+          adapter instanceof SimulatedEscPosPrinterAdapter
+            ? await adapter.printReceipt(parsed.data.receipt, parsed.data.simulateFault)
+            : await adapter.printReceipt(parsed.data.receipt);
+
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: result.ok ? 'hardware.receipt_printed' : 'hardware.receipt_print_failed',
+          targetType: 'printer',
+          targetId: result.adapterId,
+          metadata: {
+            saleNumber: parsed.data.receipt.saleNumber,
+            mode: result.mode,
+            bytesWritten: result.bytesWritten,
+            drawerTriggered: result.drawerTriggered,
+            errorCode: result.errorCode,
+          },
+          ipAddress: request.ip,
+        });
+
+        return reply.code(result.ok ? 200 : 503).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to print receipt';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hardware/printer/test',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (request, reply) => {
+      const parsed = hardwareTestPrintSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid hardware test print payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const actor = request.staffUser!;
+      try {
+        const shop = await repos.ensureShopBootstrap();
+        const adapter = hardwareRegistry.getPrinterAdapter(parsed.data.adapterId);
+        const now = new Date().toISOString();
+        const sampleReceipt = {
+          saleNumber: `TEST-${Date.now().toString().slice(-6)}`,
+          occurredAt: now,
+          shopName: shop.name,
+          shopAddressLine: shop.addressLine || undefined,
+          shopCityPostal: [shop.postalCode, shop.city].filter(Boolean).join(' ') || undefined,
+          terminalCode: parsed.data.terminalCode || 'TERM-01',
+          cashierName: actor.displayName,
+          locale: parsed.data.locale,
+          paperWidthCols: 48 as const,
+          subtotalCents: 100,
+          totalCents: 100,
+          paidCents: 100,
+          changeDueCents: 0,
+          items: [
+            {
+              name:
+                parsed.data.locale === 'es'
+                  ? 'Prueba de impresora térmica 80mm'
+                  : '80mm Thermal Printer Diagnostic Test',
+              sku: 'HW-TEST-01',
+              quantity: 1,
+              unitPriceCents: 100,
+              lineTotalCents: 100,
+            },
+          ],
+          payments: [
+            {
+              method: 'cash' as const,
+              status: 'approved' as const,
+              amountCents: 100,
+              tenderedCents: 100,
+              changeDueCents: 0,
+              providerReference: 'HW-TEST',
+              isSimulated: adapter.isSimulated,
+            },
+          ],
+          footerNote:
+            parsed.data.locale === 'es'
+              ? 'Ticket de diagnóstico (sin valor contable).'
+              : 'Diagnostic test ticket (non-transactional).',
+          openCashDrawer: parsed.data.openCashDrawer,
+        };
+
+        const result =
+          adapter instanceof SimulatedEscPosPrinterAdapter
+            ? await adapter.printReceipt(sampleReceipt, parsed.data.simulateFault)
+            : await adapter.printReceipt(sampleReceipt);
+
+        await repos.recordActivityLog({
+          shopId: shop.id,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: result.ok ? 'hardware.test_print_ok' : 'hardware.test_print_failed',
+          targetType: 'printer',
+          targetId: result.adapterId,
+          metadata: {
+            mode: result.mode,
+            bytesWritten: result.bytesWritten,
+            drawerTriggered: result.drawerTriggered,
+            errorCode: result.errorCode,
+          },
+          ipAddress: request.ip,
+        });
+
+        return reply.code(result.ok ? 200 : 503).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to run printer test';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/hardware/cash-drawer/status',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (request, reply) => {
+      const q = request.query as { adapterId?: string };
+      try {
+        if (q.adapterId) {
+          const adapter = hardwareRegistry.getCashDrawerAdapter(q.adapterId);
+          return {
+            status: await adapter.checkStatus(),
+            history: adapter.getCommandHistory(),
+          };
+        }
+        const drawers = await hardwareRegistry.listCashDrawerStatuses();
+        const simulated = hardwareRegistry.getSimulatedCashDrawer();
+        return {
+          drawers,
+          history: simulated ? simulated.getCommandHistory() : [],
+        };
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to check cash drawer status';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  async function verifyCompletedCashSaleForDrawer(
+    saleNumber?: string | null
+  ): Promise<{ verified: boolean; reason: string }> {
+    const cleaned = saleNumber?.trim();
+    if (!cleaned) {
+      return { verified: false, reason: 'No completed cash sale number supplied.' };
+    }
+    const sale = await repos.getSaleByNumber(cleaned);
+    if (!sale) {
+      return { verified: false, reason: `Sale "${cleaned}" was not found.` };
+    }
+    if (sale.status !== 'completed') {
+      return {
+        verified: false,
+        reason: `Sale "${cleaned}" is not completed (status: ${sale.status}).`,
+      };
+    }
+    const hasApprovedCashLeg =
+      sale.paymentMethod === 'cash' ||
+      sale.payments.some((p) => p.method === 'cash' && p.status === 'approved');
+    if (!hasApprovedCashLeg) {
+      return {
+        verified: false,
+        reason: `Sale "${cleaned}" does not include an approved cash payment.`,
+      };
+    }
+    return { verified: true, reason: 'Verified completed cash sale.' };
+  }
+
+  app.post(
+    '/api/hardware/cash-drawer/command',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (request, reply) => {
+      const parsed = hardwareCashDrawerCommandSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid cash drawer command payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const actor = request.staffUser!;
+      const canManageCash = hasPermission(actor.role, 'cash:manage');
+
+      // Authorization policy:
+      // - status_query: read-only, permitted with pos:operate
+      // - open_pulse with a verified completed cash saleNumber: permitted with pos:operate
+      // - manual no-sale open_pulse or diagnostic close_simulated: requires cash:manage (Manager/Owner)
+      if (parsed.data.command !== 'status_query' && !canManageCash) {
+        const saleVerification =
+          parsed.data.command === 'open_pulse'
+            ? await verifyCompletedCashSaleForDrawer(parsed.data.saleNumber)
+            : { verified: false, reason: 'Diagnostic drawer command requires cash:manage.' };
+
+        if (!saleVerification.verified) {
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'hardware.cash_drawer_denied',
+            targetType: 'cash_drawer',
+            targetId: parsed.data.adapterId ?? 'default',
+            metadata: {
+              command: parsed.data.command,
+              reason: parsed.data.reason,
+              saleNumber: parsed.data.saleNumber ?? null,
+              requiredPermission: 'cash:manage',
+              verificationReason: saleVerification.reason,
+            },
+            ipAddress: request.ip,
+          });
+          return reply.code(403).send({
+            error:
+              'Manual no-sale or diagnostic cash drawer commands require Manager or Owner authorization (cash:manage).',
+            code: 'CASH_DRAWER_PERMISSION_DENIED',
+            requiredPermission: 'cash:manage',
+          });
+        }
+      }
+
+      try {
+        const result = await hardwareRegistry.executeCashDrawerCommand(parsed.data.command, {
+          adapterId: parsed.data.adapterId,
+          reason: parsed.data.reason,
+          saleNumber: parsed.data.saleNumber ?? null,
+        });
+
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: result.ok
+            ? `hardware.cash_drawer_${parsed.data.command}`
+            : 'hardware.cash_drawer_rejected',
+          targetType: 'cash_drawer',
+          targetId: result.adapterId,
+          metadata: {
+            command: parsed.data.command,
+            reason: parsed.data.reason,
+            saleNumber: parsed.data.saleNumber ?? null,
+            manualNoSale: !parsed.data.saleNumber,
+            mode: result.mode,
+            drawerState: result.drawerState ?? null,
+            supported: result.supported,
+            errorCode: result.errorCode,
+          },
+          ipAddress: request.ip,
+        });
+
+        const statusCode = result.ok
+          ? 200
+          : result.errorCode === 'CASH_DRAWER_UNSUPPORTED'
+            ? 409
+            : 503;
+        return reply.code(statusCode).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to execute cash drawer command';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/hardware/cash-drawer/open',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (request, reply) => {
+      const parsed = hardwareCashDrawerOpenSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid cash drawer trigger payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const actor = request.staffUser!;
+      const canManageCash = hasPermission(actor.role, 'cash:manage');
+      const saleVerification = await verifyCompletedCashSaleForDrawer(parsed.data.saleNumber);
+
+      if (!saleVerification.verified && !canManageCash) {
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'hardware.cash_drawer_denied',
+          targetType: 'cash_drawer',
+          targetId: parsed.data.adapterId ?? 'default',
+          metadata: {
+            reason: parsed.data.reason,
+            saleNumber: parsed.data.saleNumber ?? null,
+            requiredPermission: 'cash:manage',
+            verificationReason: saleVerification.reason,
+          },
+          ipAddress: request.ip,
+        });
+        return reply.code(403).send({
+          error:
+            'Manual no-sale cash drawer openings require Manager or Owner authorization (cash:manage).',
+          code: 'CASH_DRAWER_PERMISSION_DENIED',
+          requiredPermission: 'cash:manage',
+        });
+      }
+
+      try {
+        const result = await hardwareRegistry.executeCashDrawerCommand('open_pulse', {
+          adapterId: parsed.data.adapterId,
+          reason: parsed.data.reason,
+          saleNumber: parsed.data.saleNumber ?? null,
+        });
+
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: result.ok ? 'hardware.cash_drawer_opened' : 'hardware.cash_drawer_rejected',
+          targetType: 'cash_drawer',
+          targetId: result.adapterId,
+          metadata: {
+            reason: parsed.data.reason,
+            saleNumber: parsed.data.saleNumber ?? null,
+            verifiedCashSale: saleVerification.verified,
+            manualNoSale: !saleVerification.verified,
+            mode: result.mode,
+            supported: result.supported,
+            errorCode: result.errorCode,
+          },
+          ipAddress: request.ip,
+        });
+
+        const statusCode = result.ok
+          ? 200
+          : result.errorCode === 'CASH_DRAWER_UNSUPPORTED'
+            ? 409
+            : 503;
+        return reply.code(statusCode).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to trigger cash drawer';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/hardware/payment-terminal/health',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async () => {
+      return {
+        provider: buildPaymentTerminalDiagnostics(),
+        adapters: paymentAdapters.listAdapterInfo(),
+      };
+    }
+  );
+
+  app.post(
+    '/api/hardware/payment-terminal/simulate',
+    {
+      preHandler: [
+        requireAuth,
+        requirePermission('pos:operate'),
+        requireTrustedHardwareClient,
+      ],
+    },
+    async (request, reply) => {
+      const parsed = hardwarePaymentSimulateSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid payment terminal simulation payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const actor = request.staffUser!;
+      try {
+        const adapter = paymentAdapters.getCardAdapter('dev_simulated_card');
+        const {
+          action,
+          idempotencyKey,
+          amountCents,
+          scenario,
+          providerReference,
+          resolvedStatus,
+          terminalCode,
+        } = parsed.data;
+
+        const adapterRes =
+          action === 'query_status'
+            ? await adapter.queryPaymentStatus({
+                idempotencyKey,
+                providerReference: providerReference ?? '',
+                simulatedResolvedStatus: resolvedStatus,
+              })
+            : action === 'cancel'
+              ? await adapter.cancelPendingPayment({
+                  idempotencyKey,
+                  providerReference: providerReference ?? '',
+                })
+              : await adapter.initiatePayment({
+                  idempotencyKey,
+                  saleNumber: `DIAG-${Date.now().toString().slice(-6)}`,
+                  amountCents,
+                  currencyCode: 'EUR',
+                  terminalCode: terminalCode || 'TERM-01',
+                  providerReference,
+                  simulatedScenario: scenario,
+                });
+
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: `hardware.payment_sim_${action}`,
+          targetType: 'payment_terminal',
+          targetId: adapterRes.adapterId,
+          metadata: {
+            idempotencyKey,
+            scenario,
+            status: adapterRes.status,
+            providerReference: adapterRes.providerReference,
+            amountCents,
+            replayed: adapterRes.replayed,
+          },
+          ipAddress: request.ip,
+        });
+
+        return reply.code(200).send({
+          idempotencyKey,
+          adapterId: adapterRes.adapterId,
+          scenario,
+          status: adapterRes.status,
+          providerReference: adapterRes.providerReference,
+          failureReason: adapterRes.failureReason,
+          amountCents,
+          currencyCode: 'EUR' as const,
+          isSimulated: true as const,
+          physicallyConnected: false as const,
+          testedOnPhysicalHardware: false as const,
+          replayed: adapterRes.replayed,
+          executedAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to simulate payment terminal transaction';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Role-Protected Operational Boundaries (Sales/Refunds/Reports/Inventory)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/reports/operational',
+    { preHandler: [requireAuth, requirePermission('reports:view')] },
+    async () => {
+      return { status: 'ready', taxIncluded: false };
+    }
+  );
+
+  app.post(
+    '/api/sales/refund-check',
+    { preHandler: [requireAuth, requirePermission('sales:refund')] },
+    async (request) => {
+      return { permitted: true, actorRole: request.staffUser!.role };
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Offline-First Sync Engine (Idempotent Operation Ledger & Acknowledgements)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/sync/operations/:operationId',
+    { preHandler: [requireAuth] },
+    async (request, reply) => {
+      const params = request.params as { operationId?: string };
+      const parsedId = syncOperationIdSchema.safeParse(params.operationId);
+      if (!parsedId.success) {
+        return reply.code(400).send({ error: 'Invalid sync operation identifier' });
+      }
+      try {
+        const ack = await repos.getSyncOperationAck(parsedId.data);
+        if (!ack) {
+          return reply.code(404).send({
+            error: 'Sync operation has not been acknowledged yet.',
+            code: 'SYNC_OP_NOT_FOUND',
+          });
+        }
+        return ack;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to look up sync acknowledgement';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sync/operations',
+    { preHandler: [requireAuth] },
+    async (request, reply) => {
+      const parsed = syncOperationRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid sync operation envelope',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+
+      const actor = request.staffUser!;
+      const { operationId, deviceId, entity, operation, payload } = parsed.data;
+      const dispatchKey = `${entity}:${operation}`;
+
+      // Hard financial & hardware safety blocks on server side too (defense in depth)
+      if (
+        entity === 'card_payment' ||
+        operation === 'initiate_card_payment' ||
+        ((entity === 'sale_payment' || entity === 'payment' || entity === 'cash_sale') &&
+          payload.paymentMethod &&
+          payload.paymentMethod !== 'cash')
+      ) {
+        return reply.code(400).send({
+          error:
+            'Offline card payments cannot be processed or replayed during synchronization. Use online checkout with explicit terminal verification.',
+          code: 'OFFLINE_CARD_PAYMENT_FORBIDDEN',
+        });
+      }
+
+      if (
+        entity === 'cash_drawer_pulse' ||
+        operation === 'open_pulse' ||
+        operation === 'trigger_cash_drawer'
+      ) {
+        return reply.code(400).send({
+          error: 'Deferred cash drawer open pulses are forbidden during synchronization.',
+          code: 'CASH_DRAWER_DEFERRED_PULSE_FORBIDDEN',
+        });
+      }
+
+      const syncActor = {
+        staffId: actor.id,
+        displayName: actor.displayName,
+        email: actor.email,
+        terminalId: request.sessionInfo?.terminalId ?? null,
+        deviceId,
+      };
+
+      try {
+        if (dispatchKey === 'cash_sale:create') {
+          if (
+            !hasPermission(actor.role, 'pos:operate') ||
+            !hasPermission(actor.role, 'sales:create_own')
+          ) {
+            return reply.code(403).send({
+              error: 'Insufficient permissions to synchronize POS cash sales.',
+              code: 'PERMISSION_DENIED',
+              requiredPermission: 'pos:operate',
+              currentRole: actor.role,
+            });
+          }
+
+          const saleParsed = syncOfflineCashSalePayloadSchema.safeParse(payload);
+          if (!saleParsed.success) {
+            return reply.code(400).send({
+              error: 'Invalid offline cash sale payload',
+              details: saleParsed.error.flatten().fieldErrors,
+            });
+          }
+
+          const ack = await repos.syncOfflineCashSale(
+            {
+              operationId,
+              deviceId,
+              ...saleParsed.data,
+            },
+            syncActor
+          );
+
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: `sync.cash_sale.${ack.status}`,
+            targetType: 'sale',
+            targetId: ack.serverReference ?? saleParsed.data.clientSaleUuid,
+            metadata: {
+              operationId,
+              deviceId,
+              clientSaleUuid: saleParsed.data.clientSaleUuid,
+              localReceiptRef: saleParsed.data.localReceiptRef,
+              status: ack.status,
+              warnings: ack.warnings ?? [],
+            },
+            ipAddress: request.ip,
+          });
+
+          return reply.code(ack.status === 'conflict' ? 409 : 200).send(ack);
+        }
+
+        if (dispatchKey === 'product:create') {
+          if (!hasPermission(actor.role, 'products:write')) {
+            return reply.code(403).send({
+              error: 'Insufficient permissions to synchronize catalog creations.',
+              code: 'PERMISSION_DENIED',
+              requiredPermission: 'products:write',
+              currentRole: actor.role,
+            });
+          }
+
+          const prodParsed = productInputSchema.safeParse(payload);
+          if (!prodParsed.success) {
+            return reply.code(400).send({
+              error: 'Invalid offline product create payload',
+              details: prodParsed.error.flatten().fieldErrors,
+            });
+          }
+
+          const ack = await repos.syncProductCreate(
+            {
+              operationId,
+              deviceId,
+              sku: prodParsed.data.sku,
+              barcode: prodParsed.data.barcode ?? null,
+              name: prodParsed.data.name,
+              description: prodParsed.data.description,
+              category: prodParsed.data.category,
+              purchasePriceCents: prodParsed.data.purchasePriceCents,
+              unitPriceCents: prodParsed.data.unitPriceCents,
+              unitOfMeasure: prodParsed.data.unitOfMeasure,
+              stockQuantity: prodParsed.data.stockQuantity,
+              lowStockThreshold: prodParsed.data.lowStockThreshold,
+              isActive: prodParsed.data.isActive,
+            },
+            syncActor
+          );
+
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: `sync.product_create.${ack.status}`,
+            targetType: 'product',
+            targetId: ack.serverReference ?? prodParsed.data.sku,
+            metadata: { operationId, deviceId, status: ack.status },
+            ipAddress: request.ip,
+          });
+
+          return reply.code(ack.status === 'conflict' ? 409 : 200).send(ack);
+        }
+
+        if (dispatchKey === 'product:update') {
+          if (!hasPermission(actor.role, 'products:write')) {
+            return reply.code(403).send({
+              error: 'Insufficient permissions to synchronize product updates.',
+              code: 'PERMISSION_DENIED',
+              requiredPermission: 'products:write',
+              currentRole: actor.role,
+            });
+          }
+
+          const updateParsed = syncProductUpdatePayloadSchema.safeParse(payload);
+          if (!updateParsed.success) {
+            return reply.code(400).send({
+              error: 'Invalid offline product update payload',
+              details: updateParsed.error.flatten().fieldErrors,
+            });
+          }
+
+          const ack = await repos.syncProductUpdate(
+            {
+              operationId,
+              deviceId,
+              productId: updateParsed.data.productId,
+              expectedVersion: updateParsed.data.expectedVersion,
+              expectedUpdatedAt: updateParsed.data.expectedUpdatedAt,
+              sku: updateParsed.data.sku,
+              barcode: updateParsed.data.barcode ?? null,
+              name: updateParsed.data.name,
+              description: updateParsed.data.description,
+              category: updateParsed.data.category,
+              purchasePriceCents: updateParsed.data.purchasePriceCents,
+              unitPriceCents: updateParsed.data.unitPriceCents,
+              unitOfMeasure: updateParsed.data.unitOfMeasure,
+              stockQuantity: updateParsed.data.stockQuantity,
+              lowStockThreshold: updateParsed.data.lowStockThreshold,
+              isActive: updateParsed.data.isActive,
+            },
+            syncActor
+          );
+
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: `sync.product_update.${ack.status}`,
+            targetType: 'product',
+            targetId: ack.serverReference ?? String(updateParsed.data.productId),
+            metadata: { operationId, deviceId, status: ack.status, conflictReason: ack.conflictReason },
+            ipAddress: request.ip,
+          });
+
+          return reply.code(ack.status === 'conflict' ? 409 : 200).send(ack);
+        }
+
+        if (dispatchKey === 'shop:update') {
+          if (!hasPermission(actor.role, 'shop:update')) {
+            return reply.code(403).send({
+              error: 'Insufficient permissions to synchronize shop settings.',
+              code: 'PERMISSION_DENIED',
+              requiredPermission: 'shop:update',
+              currentRole: actor.role,
+            });
+          }
+
+          const shopParsed = syncShopUpdatePayloadSchema.safeParse(payload);
+          if (!shopParsed.success) {
+            return reply.code(400).send({
+              error: 'Invalid offline shop update payload',
+              details: shopParsed.error.flatten().fieldErrors,
+            });
+          }
+
+          const ack = await repos.syncShopUpdate(
+            {
+              operationId,
+              deviceId,
+              ...shopParsed.data,
+            },
+            syncActor
+          );
+
+          return reply.code(ack.status === 'conflict' ? 409 : 200).send(ack);
+        }
+
+        if (dispatchKey === 'terminal:update') {
+          if (!hasPermission(actor.role, 'terminals:manage')) {
+            return reply.code(403).send({
+              error: 'Insufficient permissions to synchronize terminal device assignments.',
+              code: 'PERMISSION_DENIED',
+              requiredPermission: 'terminals:manage',
+              currentRole: actor.role,
+            });
+          }
+
+          const terminalId = Number(payload.terminalId);
+          if (!Number.isInteger(terminalId) || terminalId <= 0) {
+            return reply.code(400).send({ error: 'Valid terminalId is required for terminal:update' });
+          }
+
+          const devParsed = terminalDevicesUpdateSchema.safeParse(payload);
+          if (!devParsed.success) {
+            return reply.code(400).send({
+              error: 'Invalid terminal device registration payload',
+              details: devParsed.error.flatten().fieldErrors,
+            });
+          }
+
+          const updated = await repos.updateTerminalDevices(terminalId, devParsed.data);
+          if (!updated) {
+            return reply.code(404).send({ error: 'Terminal not found' });
+          }
+          return reply.code(200).send({
+            ackId: `ack_term_${operationId}`,
+            operationId,
+            entity: 'terminal',
+            operation: 'update',
+            status: 'applied',
+            serverTime: new Date().toISOString(),
+            resourceId: String(updated.id),
+            serverReference: updated.code,
+          });
+        }
+
+        return reply.code(400).send({
+          error: `Unsupported sync operation "${dispatchKey}".`,
+          code: 'UNSUPPORTED_SYNC_OPERATION',
+        });
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to process sync operation';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+}
