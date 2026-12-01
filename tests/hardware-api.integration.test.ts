@@ -46,7 +46,7 @@ async function setupAuthContext(options: { simulatedDrawerSupported?: boolean } 
       email: 'carlos@retailflow.es',
       role: 'cashier',
       preferredLocale: 'es',
-      temporaryPassword: 'CashierPassword123',
+      temporaryPassword: 'CashierTempPass123',
     },
   });
   expect(cashierCreate.statusCode).toBe(201);
@@ -56,12 +56,23 @@ async function setupAuthContext(options: { simulatedDrawerSupported?: boolean } 
     url: '/api/auth/login',
     payload: {
       email: 'carlos@retailflow.es',
-      password: 'CashierPassword123',
+      password: 'CashierTempPass123',
       terminalCode: 'TERM-01',
     },
   });
   expect(cashierLogin.statusCode).toBe(200);
   const { token: cashierToken } = cashierLogin.json() as { token: string };
+
+  const cashierRotate = await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${cashierToken}` },
+    payload: {
+      currentPassword: 'CashierTempPass123',
+      newPassword: 'CashierPassword123',
+    },
+  });
+  expect(cashierRotate.statusCode).toBe(200);
 
   return { app, repos, logs, hardwareRegistry, ownerToken, cashierToken };
 }

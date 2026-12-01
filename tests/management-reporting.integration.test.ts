@@ -28,7 +28,7 @@ async function bootstrapManagementEnv() {
   const ownerToken = ownerRes.json().token as string;
   const ownerId = ownerRes.json().staff.id as number;
 
-  // 2. Create Manager
+  // 2. Create Manager and rotate temporary password
   const managerCreate = await app.inject({
     method: 'POST',
     url: '/api/staff',
@@ -38,7 +38,7 @@ async function bootstrapManagementEnv() {
       email: 'marta@retailflow.es',
       role: 'manager',
       preferredLocale: 'es',
-      temporaryPassword: 'ManagerPassword123',
+      temporaryPassword: 'ManagerTempPass123',
     },
   });
   expect(managerCreate.statusCode).toBe(201);
@@ -49,14 +49,24 @@ async function bootstrapManagementEnv() {
     url: '/api/auth/login',
     payload: {
       email: 'marta@retailflow.es',
-      password: 'ManagerPassword123',
+      password: 'ManagerTempPass123',
       terminalCode: 'TERM-01',
     },
   });
   expect(managerLogin.statusCode).toBe(200);
   const managerToken = managerLogin.json().token as string;
+  const managerRotate = await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${managerToken}` },
+    payload: {
+      currentPassword: 'ManagerTempPass123',
+      newPassword: 'ManagerPassword123',
+    },
+  });
+  expect(managerRotate.statusCode).toBe(200);
 
-  // 3. Create Cashier 1 & Cashier 2
+  // 3. Create Cashier 1 & Cashier 2 and rotate temporary passwords
   const cashierCreate = await app.inject({
     method: 'POST',
     url: '/api/staff',
@@ -66,7 +76,7 @@ async function bootstrapManagementEnv() {
       email: 'carlos@retailflow.es',
       role: 'cashier',
       preferredLocale: 'es',
-      temporaryPassword: 'CashierPassword123',
+      temporaryPassword: 'CashierTempPass123',
     },
   });
   expect(cashierCreate.statusCode).toBe(201);
@@ -77,12 +87,22 @@ async function bootstrapManagementEnv() {
     url: '/api/auth/login',
     payload: {
       email: 'carlos@retailflow.es',
-      password: 'CashierPassword123',
+      password: 'CashierTempPass123',
       terminalCode: 'TERM-01',
     },
   });
   expect(cashierLogin.statusCode).toBe(200);
   const cashierToken = cashierLogin.json().token as string;
+  const cashierRotate = await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${cashierToken}` },
+    payload: {
+      currentPassword: 'CashierTempPass123',
+      newPassword: 'CashierPassword123',
+    },
+  });
+  expect(cashierRotate.statusCode).toBe(200);
 
   const cashier2Create = await app.inject({
     method: 'POST',
@@ -93,7 +113,7 @@ async function bootstrapManagementEnv() {
       email: 'lucia@retailflow.es',
       role: 'cashier',
       preferredLocale: 'es',
-      temporaryPassword: 'Cashier2Password123',
+      temporaryPassword: 'Cashier2TempPass123',
     },
   });
   expect(cashier2Create.statusCode).toBe(201);
@@ -103,12 +123,22 @@ async function bootstrapManagementEnv() {
     url: '/api/auth/login',
     payload: {
       email: 'lucia@retailflow.es',
-      password: 'Cashier2Password123',
+      password: 'Cashier2TempPass123',
       terminalCode: 'TERM-01',
     },
   });
   expect(cashier2Login.statusCode).toBe(200);
   const cashier2Token = cashier2Login.json().token as string;
+  const cashier2Rotate = await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${cashier2Token}` },
+    payload: {
+      currentPassword: 'Cashier2TempPass123',
+      newPassword: 'Cashier2Password123',
+    },
+  });
+  expect(cashier2Rotate.statusCode).toBe(200);
 
   // 4. Register second terminal for multi-shift tests
   const term2Res = await app.inject({

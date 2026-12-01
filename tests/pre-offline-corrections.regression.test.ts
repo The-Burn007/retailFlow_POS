@@ -656,15 +656,24 @@ describe('Pre-Offline-First Compatibility Corrections — Complete Verification 
         email: 'carlos@retailflow.es',
         role: 'cashier',
         preferredLocale: 'es',
-        temporaryPassword: 'CashierPassword123',
+        temporaryPassword: 'CashierTempPass123',
       },
     });
     const cashierLogin = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
-      payload: { email: 'carlos@retailflow.es', password: 'CashierPassword123' },
+      payload: { email: 'carlos@retailflow.es', password: 'CashierTempPass123' },
     });
     const cashierToken = cashierLogin.json().token as string;
+    await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { authorization: `Bearer ${cashierToken}` },
+      payload: {
+        currentPassword: 'CashierTempPass123',
+        newPassword: 'CashierPassword123',
+      },
+    });
 
     const terminalsRes = await app.inject({
       method: 'GET',

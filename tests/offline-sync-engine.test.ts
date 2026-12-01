@@ -92,7 +92,7 @@ async function bootstrapOfflineEnv(): Promise<TestEnv> {
       email: 'carlos@retailflow.es',
       role: 'cashier',
       preferredLocale: 'es',
-      temporaryPassword: 'CashierPassword123',
+      temporaryPassword: 'CashierTempPass123',
     },
   });
   expect(cashierCreate.statusCode).toBe(201);
@@ -102,12 +102,23 @@ async function bootstrapOfflineEnv(): Promise<TestEnv> {
     url: '/api/auth/login',
     payload: {
       email: 'carlos@retailflow.es',
-      password: 'CashierPassword123',
+      password: 'CashierTempPass123',
       terminalCode: 'TERM-01',
     },
   });
   expect(cashierLogin.statusCode).toBe(200);
   const cashierToken = cashierLogin.json().token as string;
+
+  const cashierRotate = await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${cashierToken}` },
+    payload: {
+      currentPassword: 'CashierTempPass123',
+      newPassword: 'CashierPassword123',
+    },
+  });
+  expect(cashierRotate.statusCode).toBe(200);
 
   const prod1Res = await app.inject({
     method: 'POST',

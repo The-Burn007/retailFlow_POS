@@ -159,7 +159,7 @@ export async function registerApiRoutes(
     });
   });
 
-  const { requireAuth, requirePermission } = createAuthGuards({
+  const { requireAuth, requireAuthAllowPasswordChange, requirePermission } = createAuthGuards({
     findSessionByTokenHash: repos.findSessionByTokenHash,
     syncAuthenticatedStaff: repos.syncAuthenticatedStaff,
     recordActivityLog: repos.recordActivityLog,
@@ -399,7 +399,7 @@ export async function registerApiRoutes(
     }
   });
 
-  app.post('/api/auth/logout', { preHandler: [requireAuth] }, async (request) => {
+  app.post('/api/auth/logout', { preHandler: [requireAuthAllowPasswordChange] }, async (request) => {
     const staff = request.staffUser!;
     if (request.sessionTokenHash) {
       await repos.revokeSessionByTokenHash(request.sessionTokenHash);
@@ -509,28 +509,38 @@ export async function registerApiRoutes(
     }
   });
 
-  app.post('/api/auth/change-password', { preHandler: [requireAuth] }, async (request, reply) => {
-    const parsed = changePasswordSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({
-        error: 'Invalid password change request',
-        details: parsed.error.flatten().fieldErrors,
-      });
-    }
-
-    const actor = request.staffUser!;
-    try {
-      const current = await repos.findStaffAuthById(actor.id);
-      if (!current || !current.passwordHash) {
+  app.post(
+    '/api/auth/change-password',
+    { preHandler: [requireAuthAllowPasswordChange] },
+    async (request, reply) => {
+      const parsed = changePasswordSchema.safeParse(request.body);
+      if (!parsed.success) {
         return reply.code(400).send({
-          error: 'Password sign-in is not configured for this account.',
+          error: 'Invalid password change request',
+          details: parsed.error.flatten().fieldErrors,
         });
       }
 
-      const matches = await verifyPassword(parsed.data.currentPassword, current.passwordHash);
-      if (!matches) {
-        return reply.code(401).send({ error: 'Current password is incorrect.' });
+      if (parsed.data.newPassword === parsed.data.currentPassword) {
+        return reply.code(400).send({
+          error: 'New password must be different from the current password.',
+          code: 'PASSWORD_REUSE_NOT_ALLOWED',
+        });
       }
+
+      const actor = request.staffUser!;
+      try {
+        const current = await repos.findStaffAuthById(actor.id);
+        if (!current || !current.passwordHash) {
+          return reply.code(400).send({
+            error: 'Password sign-in is not configured for this account.',
+          });
+        }
+
+        const matches = await verifyPassword(parsed.data.currentPassword, current.passwordHash);
+        if (!matches) {
+          return reply.code(401).send({ error: 'Current password is incorrect.' });
+        }
 
       const nextHash = await hashPassword(parsed.data.newPassword);
       await repos.updateStaffPassword(actor.id, nextHash, false);
@@ -558,7 +568,7 @@ export async function registerApiRoutes(
   // ---------------------------------------------------------------------------
   // Session Profile & Permissions
   // ---------------------------------------------------------------------------
-  app.get('/api/me', { preHandler: [requireAuth] }, async (request, reply) => {
+  app.get('/api/me', { preHandler: [requireAuthAllowPasswordChange] }, async (request, reply) => {
     try {
       const shop = await repos.ensureShopBootstrap();
       const staff = request.staffUser!;
@@ -3134,6 +3144,14 @@ export async function registerApiRoutes(
           return reply.code(403).send({
             error: 'Invalid or unauthorized Manager/Owner credentials for refund approval.',
             code: 'REFUND_AUTHORIZATION_INVALID',
+          });
+        }
+
+        if (overrideAuth.staff.mustChangePassword) {
+          return reply.code(403).send({
+            error:
+              'Authorizing manager or owner must change their temporary password before approving refunds.',
+            code: 'PASSWORD_CHANGE_REQUIRED',
           });
         }
 

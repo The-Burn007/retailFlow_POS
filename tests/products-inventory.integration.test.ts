@@ -38,15 +38,24 @@ async function bootstrapShopWithRoles() {
       email: 'manager@retailflow.es',
       role: 'manager',
       preferredLocale: 'es',
-      temporaryPassword: 'ManagerPassword2026',
+      temporaryPassword: 'ManagerTempPass2026',
     },
   });
   const managerLogin = await app.inject({
     method: 'POST',
     url: '/api/auth/login',
-    payload: { email: 'manager@retailflow.es', password: 'ManagerPassword2026' },
+    payload: { email: 'manager@retailflow.es', password: 'ManagerTempPass2026' },
   });
   const managerToken = managerLogin.json().token as string;
+  await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${managerToken}` },
+    payload: {
+      currentPassword: 'ManagerTempPass2026',
+      newPassword: 'ManagerPassword2026',
+    },
+  });
 
   await app.inject({
     method: 'POST',
@@ -57,15 +66,24 @@ async function bootstrapShopWithRoles() {
       email: 'cashier@retailflow.es',
       role: 'cashier',
       preferredLocale: 'es',
-      temporaryPassword: 'CashierPassword2026',
+      temporaryPassword: 'CashierTempPass2026',
     },
   });
   const cashierLogin = await app.inject({
     method: 'POST',
     url: '/api/auth/login',
-    payload: { email: 'cashier@retailflow.es', password: 'CashierPassword2026' },
+    payload: { email: 'cashier@retailflow.es', password: 'CashierTempPass2026' },
   });
   const cashierToken = cashierLogin.json().token as string;
+  await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${cashierToken}` },
+    payload: {
+      currentPassword: 'CashierTempPass2026',
+      newPassword: 'CashierPassword2026',
+    },
+  });
 
   return { app, logs, ownerToken, managerToken, cashierToken };
 }

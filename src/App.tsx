@@ -51,6 +51,7 @@ function RetailFlowShell() {
   const { t } = useI18n();
   const {
     isAuthenticated,
+    authMode,
     staff,
     shop,
     authError,
@@ -59,6 +60,9 @@ function RetailFlowShell() {
     getToken,
     handleApiAuthError,
   } = useAuth();
+  const passwordChangeRequired = Boolean(
+    isAuthenticated && authMode === 'session' && staff?.mustChangePassword
+  );
   const { isOnline, pendingCount, failedCount, flushQueue } = useOffline();
 
   const [showLoginScreen, setShowLoginScreen] = useState(false);
@@ -78,16 +82,27 @@ function RetailFlowShell() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [createProductTrigger, setCreateProductTrigger] = useState(0);
 
-  // Automatically close Login screen once authentication succeeds; route Cashiers to POS
+  // Automatically close Login screen once authentication succeeds; route temporary-password staff to Settings and Cashiers to POS
   useEffect(() => {
     if (isAuthenticated && showLoginScreen) {
       setShowLoginScreen(false);
       setHasVisitedWorkspace(true);
-      if (staff?.role === 'cashier') {
+      if (passwordChangeRequired) {
+        setSettingsInitialTab('general');
+        setActiveSection('settings');
+      } else if (staff?.role === 'cashier') {
         setActiveSection('pos');
       }
     }
-  }, [isAuthenticated, showLoginScreen, staff?.role]);
+  }, [isAuthenticated, passwordChangeRequired, showLoginScreen, staff?.role]);
+
+  // Keep password-change-pending staff on Settings until they rotate their temporary password
+  useEffect(() => {
+    if (passwordChangeRequired && activeSection !== 'settings') {
+      setSettingsInitialTab('general');
+      setActiveSection('settings');
+    }
+  }, [activeSection, passwordChangeRequired]);
 
   // Open LoginView immediately when a session expires, is revoked, or account is deactivated
   useEffect(() => {
@@ -107,7 +122,7 @@ function RetailFlowShell() {
       // Ignore IndexedDB unavailability
     }
 
-    if (!isAuthenticated || !isOnline) {
+    if (!isAuthenticated || !isOnline || passwordChangeRequired) {
       return;
     }
 
@@ -144,7 +159,7 @@ function RetailFlowShell() {
     } finally {
       setLoadingData(false);
     }
-  }, [can, getToken, handleApiAuthError, isAuthenticated, isOnline]);
+  }, [can, getToken, handleApiAuthError, isAuthenticated, isOnline, passwordChangeRequired]);
 
   useEffect(() => {
     void loadWorkspaceData();
@@ -152,7 +167,12 @@ function RetailFlowShell() {
 
   // Automatic sync when internet connectivity returns or retryable items exist
   useEffect(() => {
-    if (!isOnline || !isAuthenticated || (pendingCount === 0 && failedCount === 0)) {
+    if (
+      !isOnline ||
+      !isAuthenticated ||
+      passwordChangeRequired ||
+      (pendingCount === 0 && failedCount === 0)
+    ) {
       return;
     }
     let cancelled = false;
@@ -178,7 +198,16 @@ function RetailFlowShell() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [failedCount, flushQueue, getToken, isAuthenticated, isOnline, loadWorkspaceData, pendingCount]);
+  }, [
+    failedCount,
+    flushQueue,
+    getToken,
+    isAuthenticated,
+    isOnline,
+    loadWorkspaceData,
+    passwordChangeRequired,
+    pendingCount,
+  ]);
 
   const handleQuickAddProduct = () => {
     setActiveSection('products');

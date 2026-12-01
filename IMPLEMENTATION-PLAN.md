@@ -1,39 +1,39 @@
-# RetailFlow POS — Implementation Plan
+# RetailFlow POS — Implementation Plan & Current Status
 
-## Milestone 1: Project Foundation (Completed)
+> **Status Disclaimer:** Milestones 1–3 below describe software features implemented and covered by automated unit/integration tests in this repository. The application is **not** declared production-ready until Milestone 4 (Windows native packaging and physical hardware/bank terminal validation) and external Cloud SQL backup/restore verification (`docs/BACKUP-AND-RESTORE.md`) are completed.
 
-- Initialise React + TypeScript + Vite + Tailwind CSS v4 frontend and Node.js + Fastify backend.
-- Provision Cloud SQL PostgreSQL instance and push Drizzle ORM schema (`shops`, `terminals`, `staff_users`, `products`, `sales`, `sale_items`) with nullable future fiscal extensibility hooks.
-- Configure Firebase Authentication (Google Sign-In) with server-side Firebase Admin verification and RBAC guards (`owner`, `manager`, `cashier`).
-- Execute UI/UX Pro Max design-system workflow and build reusable accessible UI primitives (`Button`, `Card`, `Input`, `KpiCard`, `EmptyState`, `Modal`, `SalesTrendChart`, `Toast`) plus compact dark sidebar workspace.
-- Implement bilingual Spanish (`es`) and English (`en`) localization and integer-cent EUR formatting.
-- Implement browser `IndexedDB` offline adapter (`OfflineStorageAdapter`) with local cache and mutation sync queue.
-- Configure Vitest test suite and write project documentation (`README.md`, `ARCHITECTURE.md`, `DESIGN-SYSTEM.md`, `PROJECT-RULES.md`, `.env.example`).
+## Milestone 1: Project Foundation (Implemented in Repository)
 
-## Milestone 2: Core POS Checkout & Sales Recording (Next Milestone)
+- React 19 + TypeScript + Vite + Tailwind CSS v4 frontend and Node.js + Fastify 5 backend on port `3000`.
+- PostgreSQL (Cloud SQL) Drizzle ORM schema (`src/db/schema.ts`) with nullable future fiscal extensibility columns kept strictly `null`.
+- Staff authentication (serialized first-owner setup, scrypt password sessions, mandatory server-enforced temporary-password rotation, single-use reset tokens, and owner-provisioned Firebase Google Sign-In) with backend RBAC (`owner`, `manager`, `cashier`).
+- UI/UX Pro Max design system primitives, WCAG AA contrast tokens, bilingual Spanish (`es`) and English (`en`) localization, and integer-cent EUR formatting.
+- Browser `IndexedDB` offline adapter (`OfflineStorageAdapter`) and Vitest test harness.
 
-- Build full POS register screen: product grid + barcode wedge auto-capture, active cart state, line quantity editing, and void/clear controls.
-- Implement transactional sale settlement (`POST /api/sales`) writing `sales` and `sale_items` atomically and decrementing `products.stock_quantity`.
-- Support **Cash (EUR)** with exact integer-cent change calculation and **External Bank Card Terminal** with explicit manual operator confirmation reference (never automated fake approvals).
-- Add idempotent offline sale queueing in IndexedDB using `client_sale_uuid` so sales completed during internet outages sync cleanly without duplication.
-- Add sales history list and printable 80 mm tax-free receipt view (`window.print()` stylesheet for web).
+## Milestone 2: Core POS Checkout, Sales Engine & Hardware DAL (Implemented in Repository — Simulated Hardware Only)
 
-## Milestone 3: Inventory & Operations Management
+- POS checkout screen with keyboard-wedge barcode capture, product search, category filters, cart management, suspended transactions, and sale cancellation.
+- Transactional sale settlement (`POST /api/sales`, `/payments`, `/confirm`) with server-authoritative price snapshots, `BigInt` integer-cent math, atomic `FOR UPDATE` stock and variation deduction, cash/card/split payment legs, idempotency, and uncertain card payment reconciliation lockout.
+- Offline-first sync engine with sealed offline cash sales, offline card payment blocking, exponential backoff with jitter, conflict detection, and dead-letter recovery.
+- Modular Device Abstraction Layer and Hardware Diagnostics view for USB HID scanners, ESC/POS thermal receipt generation + browser print preview, cash drawers, and generic bank payment terminal simulation (all simulators blocked in `NODE_ENV=production`).
 
-- Add stock adjustment ledger (restocks, shrinkage, manual counts) with staff attribution.
-- Add low-stock alert filtering and CSV export/import for mixed retail catalog onboarding.
-- Add daily cash drawer open/close (shift reconciliation summary without tax figures).
-- Expand Vitest coverage to Fastify route integration tests and offline queue conflict resolution tests.
+## Milestone 3: Inventory, Staff, Cash Management & Reporting (Implemented in Repository)
 
-## Milestone 4: Windows Desktop Packaging (Tauri 2 + SQLite + Hardware Bridge)
+- Full product catalogue CRUD, product variations, hierarchical categories/subcategories, suppliers, validated image uploads, SKU/barcode uniqueness, and formula-safe CSV import/export.
+- Immutable stock movement ledger (additions, reductions, adjustments, damage, stock counts, sales, refunds), low-stock alerts, and inventory valuation.
+- Full and partial refunds with row-level locking, `idempotencyKey` deduplication, and rate-limited Manager/Owner authorization overrides.
+- Cash shift reconciliation (opening balance, cash sales, deposits, withdrawals, cash refunds, expected vs. actual closing count, variance) backed by partial unique open-shift constraint.
+- Daily/weekly/monthly operational reports (sales series, product/category/cashier performance, payment breakdown, refunds, low stock) with un-clamped reporting queries and zero-VAT CSV exports.
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) using frozen `bun.lock` installs, type-check, Vitest suite, production web build, and `bun audit` (branch protection must be enabled separately in GitHub settings).
 
-- Initialise `src-tauri/` on a Windows/Rust build host with Tauri 2.
-- Implement `sqliteStorageAdapter` conforming to `OfflineStorageAdapter` using local SQLite for zero-latency desktop offline operation.
-- Add native ESC/POS 80 mm thermal receipt printer and cash drawer kick commands via Tauri Rust commands (explicitly configured per terminal; no fabricated hardware drivers).
-- Add automated Windows installer build workflow in GitHub Actions (`windows-latest`).
+## Milestone 4: Windows Desktop Packaging, Physical Hardware & Operational Readiness (Pending External Work)
 
-## Milestone 5: Spanish VAT & Fiscalisation (Explicitly Deferred)
+- **Not present in this repository:** `src-tauri/`, Rust/Tauri 2 build configuration, native SQLite desktop driver wiring, and native Win32 Print Spooler (`winspool.drv`) commands have **not** been created or compiled.
+- Requires a Windows build host with Rust (`x86_64-pc-windows-msvc`), MSVC Build Tools, WebView2 Runtime, and `@tauri-apps/cli` + `@tauri-apps/api`.
+- Requires procurement and on-site physical testing of the USB HID barcode scanner, Windows 80mm thermal receipt printer, RJ11/RJ12 cash drawer, and authentic bank-provided payment terminal SDK/credentials (see `docs/HARDWARE-INTEGRATION.md`).
+- Requires external Cloud SQL backup/PITR verification and an isolated restore drill (see `docs/BACKUP-AND-RESTORE.md`).
 
-- Introduce configurable Spanish VAT profiles (`tax_profile_ref` -> `tax_profiles` table) only when explicitly scheduled and legally specified.
-- Populate `shops.fiscal_config_reserved`, `sales.fiscal_metadata`, and `sale_items.tax_allocation_snapshot` according to applicable Spanish fiscal requirements (e.g., Veri\*Factu / AEAT specifications).
-- Add dedicated tax breakdown on receipts and fiscal reporting modules with full legal review before claiming compliance.
+## Milestone 5: Spanish VAT & Fiscalisation (Explicitly Deferred / Excluded)
+
+- Strictly excluded from the current scope: zero VAT/IVA/IGIC calculations, tax settings, tax reports, or Veri\*Factu claims exist in the codebase.
+- Reserved nullable columns (`shops.fiscal_config_reserved`, `products.tax_profile_ref`, `sales.financial_breakdown_snapshot`, `sales.fiscal_metadata`, `sale_items.tax_allocation_snapshot`) remain `null` until a future phase is explicitly scheduled and legally specified.

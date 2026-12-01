@@ -109,6 +109,18 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     expect(managerLogin.statusCode).toBe(200);
     const managerToken = managerLogin.json().token as string;
 
+    // Complete mandatory first-login password rotation before role-boundary checks
+    const managerRotate = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { authorization: `Bearer ${managerToken}` },
+      payload: {
+        currentPassword: 'ManagerTemp2026',
+        newPassword: 'ManagerActive2026',
+      },
+    });
+    expect(managerRotate.statusCode).toBe(200);
+
     const cashierLogin = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
@@ -120,6 +132,17 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     });
     expect(cashierLogin.statusCode).toBe(200);
     const cashierToken = cashierLogin.json().token as string;
+
+    const cashierRotate = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { authorization: `Bearer ${cashierToken}` },
+      payload: {
+        currentPassword: 'CashierTemp2026',
+        newPassword: 'CashierActive2026',
+      },
+    });
+    expect(cashierRotate.statusCode).toBe(200);
 
     // 5. Verify CASHIER backend role boundaries
     expect(
@@ -371,7 +394,7 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     const deactivatedCashierLogin = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
-      payload: { email: 'cashier@retailflow.es', password: 'CashierTemp2026' },
+      payload: { email: 'cashier@retailflow.es', password: 'CashierActive2026' },
     });
     expect(deactivatedCashierLogin.statusCode).toBe(403);
     expect(deactivatedCashierLogin.json().code).toBe('ACCOUNT_DEACTIVATED');
@@ -518,6 +541,351 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     });
     expect(expiredReq.statusCode).toBe(401);
     expect(expiredReq.json().code).toBe('SESSION_EXPIRED');
+
+    await app.close();
+  });
+
+  it('enforces server-side 403 PASSWORD_CHANGE_REQUIRED for temporary-password accounts until rotated, while allowing recovery routes and unaffected controls', async () => {
+    const { repos } = createInMemoryRepos();
+    const app = await createApiApp({
+      repos,
+      verifyFirebaseToken: async (token: string) => {
+        if (token === 'firebase-valid-cashier-token') {
+          return {
+            uid: 'firebase-uid-google-cashier',
+            email: 'google-cashier@retailflow.es',
+            name: 'Google Cashier',
+          } as unknown as import('firebase-admin/auth').DecodedIdToken;
+        }
+        throw new Error('Invalid Firebase token');
+      },
+    });
+
+    // Control 1: First-owner account created via setup-owner (mustChangePassword: false) is unaffected
+    const ownerSetup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/setup-owner',
+      payload: {
+        displayName: 'Elena Owner',
+        email: 'owner@retailflow.es',
+        password: 'OwnerPassword2026',
+        shopName: 'RetailFlow Madrid',
+        preferredLocale: 'es',
+      },
+    });
+    expect(ownerSetup.statusCode).toBe(201);
+    expect(ownerSetup.json().staff.mustChangePassword).toBe(false);
+    const ownerToken = ownerSetup.json().token as string;
+
+    const ownerDashboard = await app.inject({
+      method: 'GET',
+      url: '/api/dashboard',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(ownerDashboard.statusCode).toBe(200);
+
+    // Owner seeds a product so we can test sales/refund flows too
+    const prodRes = await app.inject({
+      method: 'POST',
+      url: '/api/products',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        sku: 'PWD-001',
+        barcode: '8412345678918',
+        name: 'Libreta A5',
+        category: 'Papelería',
+        purchasePriceCents: 200,
+        unitPriceCents: 500,
+        stockQuantity: 20,
+        lowStockThreshold: 2,
+        isActive: true,
+      },
+    });
+    expect(prodRes.statusCode).toBe(201);
+    const product = prodRes.json();
+
+    // Owner creates a Manager with a temporary password (mustChangePassword: true)
+    const managerCreate = await app.inject({
+      method: 'POST',
+      url: '/api/staff',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        displayName: 'Temp Manager',
+        email: 'temp-manager@retailflow.es',
+        role: 'manager',
+        preferredLocale: 'es',
+        temporaryPassword: 'TempManagerPass2026',
+      },
+    });
+    expect(managerCreate.statusCode).toBe(201);
+    expect(managerCreate.json().mustChangePassword).toBe(true);
+
+    // Owner also creates a second staff member who will sign in via Firebase (not password-authenticated)
+    const googleStaffCreate = await app.inject({
+      method: 'POST',
+      url: '/api/staff',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        displayName: 'Google Cashier',
+        email: 'google-cashier@retailflow.es',
+        role: 'cashier',
+        preferredLocale: 'es',
+        temporaryPassword: 'UnusedTempPassword2026',
+      },
+    });
+    expect(googleStaffCreate.statusCode).toBe(201);
+    expect(googleStaffCreate.json().mustChangePassword).toBe(true);
+
+    // Owner creates a third staff member who completes password reset before logging in
+    const resetStaffCreate = await app.inject({
+      method: 'POST',
+      url: '/api/staff',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        displayName: 'Reset Staff',
+        email: 'reset-staff@retailflow.es',
+        role: 'cashier',
+        preferredLocale: 'es',
+        temporaryPassword: 'InitialTempPass2026',
+      },
+    });
+    expect(resetStaffCreate.statusCode).toBe(201);
+    const resetStaffId = resetStaffCreate.json().id as number;
+
+    // 1. Temporary-password Manager logs in
+    const tempLogin1 = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: {
+        email: 'temp-manager@retailflow.es',
+        password: 'TempManagerPass2026',
+        terminalCode: 'TERM-01',
+      },
+    });
+    expect(tempLogin1.statusCode).toBe(200);
+    expect(tempLogin1.json().staff.mustChangePassword).toBe(true);
+    const tempTokenLogout = tempLogin1.json().token as string;
+
+    // Protected business API operations MUST fail with 403 PASSWORD_CHANGE_REQUIRED
+    const blockedEndpoints: Array<{ method: 'GET' | 'POST'; url: string; headers?: Record<string, string>; payload?: Record<string, unknown> }> = [
+      { method: 'GET', url: '/api/dashboard' },
+      { method: 'GET', url: '/api/shop' },
+      { method: 'GET', url: '/api/products' },
+      { method: 'GET', url: '/api/staff' },
+      { method: 'GET', url: '/api/terminals' },
+      { method: 'GET', url: '/api/activity-logs' },
+      { method: 'GET', url: '/api/cash-shifts' },
+      { method: 'GET', url: '/api/reports/overview' },
+      {
+        method: 'POST',
+        url: '/api/sales',
+        payload: { clientSaleUuid: 'blocked-sale-1', items: [{ productId: product.id, quantity: 1 }] },
+      },
+      {
+        method: 'GET',
+        url: '/api/hardware/status',
+        headers: { 'x-retailflow-client': 'retailflow-web' },
+      },
+    ];
+
+    for (const ep of blockedEndpoints) {
+      const res = await app.inject({
+        method: ep.method,
+        url: ep.url,
+        headers: {
+          authorization: `Bearer ${tempTokenLogout}`,
+          ...(ep.headers ?? {}),
+        },
+        payload: ep.payload,
+      });
+      expect(res.statusCode, `${ep.method} ${ep.url} should be blocked`).toBe(403);
+      expect(res.json().code, `${ep.method} ${ep.url} code`).toBe('PASSWORD_CHANGE_REQUIRED');
+    }
+
+    // Recovery route 1: GET /api/me remains available so the UI can detect mustChangePassword: true
+    const mePending = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { authorization: `Bearer ${tempTokenLogout}` },
+    });
+    expect(mePending.statusCode).toBe(200);
+    expect(mePending.json().staff.mustChangePassword).toBe(true);
+
+    // Recovery route 2: POST /api/auth/logout remains available
+    const logoutPending = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { authorization: `Bearer ${tempTokenLogout}` },
+    });
+    expect(logoutPending.statusCode).toBe(200);
+
+    const postLogoutCheck = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { authorization: `Bearer ${tempTokenLogout}` },
+    });
+    expect(postLogoutCheck.statusCode).toBe(401);
+    expect(postLogoutCheck.json().code).toBe('SESSION_REVOKED');
+
+    // Re-login to test password rotation recovery route
+    const tempLogin2 = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: {
+        email: 'temp-manager@retailflow.es',
+        password: 'TempManagerPass2026',
+        terminalCode: 'TERM-01',
+      },
+    });
+    expect(tempLogin2.statusCode).toBe(200);
+    const tempToken = tempLogin2.json().token as string;
+
+    // Reusing the exact same temporary password must be rejected
+    const reuseAttempt = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { authorization: `Bearer ${tempToken}` },
+      payload: {
+        currentPassword: 'TempManagerPass2026',
+        newPassword: 'TempManagerPass2026',
+      },
+    });
+    expect(reuseAttempt.statusCode).toBe(400);
+    expect(reuseAttempt.json().code).toBe('PASSWORD_REUSE_NOT_ALLOWED');
+
+    // Control 2: Temporary-password Manager cannot approve a cashier refund via credential override
+    // (First complete a sale as the unaffected Firebase-authenticated cashier — Control 3!)
+    const googleProductsRes = await app.inject({
+      method: 'GET',
+      url: '/api/products',
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+    });
+    expect(googleProductsRes.statusCode).toBe(200);
+
+    const draftSale = await app.inject({
+      method: 'POST',
+      url: '/api/sales',
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+      payload: {
+        clientSaleUuid: 'google-cashier-sale-1',
+        items: [{ productId: product.id, quantity: 1 }],
+      },
+    });
+    expect(draftSale.statusCode).toBe(201);
+    const saleId = draftSale.json().sale.id as number;
+    const saleItemId = draftSale.json().sale.items[0].id as number;
+
+    const paySale = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${saleId}/payments`,
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+      payload: {
+        idempotencyKey: 'pay-google-sale-1',
+        method: 'cash',
+        amountCents: 500,
+        tenderedCents: 500,
+      },
+    });
+    expect(paySale.statusCode).toBe(201);
+
+    const confirmSale = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${saleId}/confirm`,
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+    });
+    expect(confirmSale.statusCode).toBe(200);
+
+    const tempManagerOverride = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${saleId}/refunds`,
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+      payload: {
+        items: [{ saleItemId, quantity: 1 }],
+        refundMethod: 'cash',
+        reason: 'Override test with unrotated manager password',
+        authorizerEmail: 'temp-manager@retailflow.es',
+        authorizerPassword: 'TempManagerPass2026',
+      },
+    });
+    expect(tempManagerOverride.statusCode).toBe(403);
+    expect(tempManagerOverride.json().code).toBe('PASSWORD_CHANGE_REQUIRED');
+
+    // Recovery route 3: Manager rotates temporary password to a permanent password
+    const rotateRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { authorization: `Bearer ${tempToken}` },
+      payload: {
+        currentPassword: 'TempManagerPass2026',
+        newPassword: 'RotatedManagerPass2026',
+      },
+    });
+    expect(rotateRes.statusCode).toBe(200);
+
+    // /api/me now reports mustChangePassword: false
+    const meAfterRotate = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { authorization: `Bearer ${tempToken}` },
+    });
+    expect(meAfterRotate.statusCode).toBe(200);
+    expect(meAfterRotate.json().staff.mustChangePassword).toBe(false);
+
+    // Previously blocked business operations now succeed with the same session token
+    for (const url of ['/api/dashboard', '/api/products', '/api/cash-shifts', '/api/reports/overview']) {
+      const okRes = await app.inject({
+        method: 'GET',
+        url,
+        headers: { authorization: `Bearer ${tempToken}` },
+      });
+      expect(okRes.statusCode, `GET ${url} should succeed after rotation`).toBe(200);
+    }
+
+    // Rotated Manager can now approve the cashier's refund override
+    const rotatedManagerOverride = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${saleId}/refunds`,
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+      payload: {
+        items: [{ saleItemId, quantity: 1 }],
+        refundMethod: 'cash',
+        reason: 'Override test after manager rotation',
+        authorizerEmail: 'temp-manager@retailflow.es',
+        authorizerPassword: 'RotatedManagerPass2026',
+      },
+    });
+    expect(rotatedManagerOverride.statusCode).toBe(201);
+
+    // Control 4: Account completing password reset via reset token (mustChangePassword: false) is unaffected
+    const issueReset = await app.inject({
+      method: 'POST',
+      url: `/api/staff/${resetStaffId}/reset-token`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(issueReset.statusCode).toBe(201);
+    const resetToken = issueReset.json().resetToken as string;
+
+    const confirmReset = await app.inject({
+      method: 'POST',
+      url: '/api/auth/password-reset/confirm',
+      payload: { token: resetToken, newPassword: 'UserChosenPassword2026' },
+    });
+    expect(confirmReset.statusCode).toBe(200);
+
+    const resetStaffLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: 'reset-staff@retailflow.es', password: 'UserChosenPassword2026' },
+    });
+    expect(resetStaffLogin.statusCode).toBe(200);
+    expect(resetStaffLogin.json().staff.mustChangePassword).toBe(false);
+
+    const resetStaffProducts = await app.inject({
+      method: 'GET',
+      url: '/api/products',
+      headers: { authorization: `Bearer ${resetStaffLogin.json().token as string}` },
+    });
+    expect(resetStaffProducts.statusCode).toBe(200);
 
     await app.close();
   });

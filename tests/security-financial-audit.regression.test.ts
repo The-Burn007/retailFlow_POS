@@ -35,7 +35,7 @@ async function bootstrapAuditEnv(options?: {
   expect(ownerRes.statusCode).toBe(201);
   const ownerToken = ownerRes.json().token as string;
 
-  // 2. Create Manager
+  // 2. Create Manager and rotate temporary password
   const managerCreate = await app.inject({
     method: 'POST',
     url: '/api/staff',
@@ -45,7 +45,7 @@ async function bootstrapAuditEnv(options?: {
       email: 'marta@retailflow.es',
       role: 'manager',
       preferredLocale: 'es',
-      temporaryPassword: 'ManagerPassword123',
+      temporaryPassword: 'ManagerTempPass123',
     },
   });
   expect(managerCreate.statusCode).toBe(201);
@@ -55,14 +55,24 @@ async function bootstrapAuditEnv(options?: {
     url: '/api/auth/login',
     payload: {
       email: 'marta@retailflow.es',
-      password: 'ManagerPassword123',
+      password: 'ManagerTempPass123',
       terminalCode: 'TERM-01',
     },
   });
   expect(managerLogin.statusCode).toBe(200);
   const managerToken = managerLogin.json().token as string;
+  const managerRotate = await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${managerToken}` },
+    payload: {
+      currentPassword: 'ManagerTempPass123',
+      newPassword: 'ManagerPassword123',
+    },
+  });
+  expect(managerRotate.statusCode).toBe(200);
 
-  // 3. Create Cashier
+  // 3. Create Cashier and rotate temporary password
   const cashierCreate = await app.inject({
     method: 'POST',
     url: '/api/staff',
@@ -72,7 +82,7 @@ async function bootstrapAuditEnv(options?: {
       email: 'carlos@retailflow.es',
       role: 'cashier',
       preferredLocale: 'es',
-      temporaryPassword: 'CashierPassword123',
+      temporaryPassword: 'CashierTempPass123',
     },
   });
   expect(cashierCreate.statusCode).toBe(201);
@@ -82,12 +92,22 @@ async function bootstrapAuditEnv(options?: {
     url: '/api/auth/login',
     payload: {
       email: 'carlos@retailflow.es',
-      password: 'CashierPassword123',
+      password: 'CashierTempPass123',
       terminalCode: 'TERM-01',
     },
   });
   expect(cashierLogin.statusCode).toBe(200);
   const cashierToken = cashierLogin.json().token as string;
+  const cashierRotate = await app.inject({
+    method: 'POST',
+    url: '/api/auth/change-password',
+    headers: { authorization: `Bearer ${cashierToken}` },
+    payload: {
+      currentPassword: 'CashierTempPass123',
+      newPassword: 'CashierPassword123',
+    },
+  });
+  expect(cashierRotate.statusCode).toBe(200);
 
   // 4. Create product with ample stock for checkout & refund tests
   const productRes = await app.inject({
