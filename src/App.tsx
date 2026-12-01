@@ -24,6 +24,8 @@ import { PosFoundationView } from './features/pos/PosFoundationView.tsx';
 import { InventoryView } from './features/inventory/InventoryView.tsx';
 import { SalesView } from './features/sales/SalesView.tsx';
 import { StaffTerminalsView } from './features/staff/StaffTerminalsView.tsx';
+import { CashManagementView } from './features/cash/CashManagementView.tsx';
+import { ReportsView } from './features/reports/ReportsView.tsx';
 import { ModuleOverviewView } from './features/modules/ModuleOverviewView.tsx';
 import { SettingsView, type SettingsTab } from './features/settings/SettingsView.tsx';
 
@@ -41,7 +43,7 @@ const SECTION_REQUIRED_PERMISSION: Partial<Record<NavSection, Permission>> = {
   customers: 'customers:view',
   suppliers: 'suppliers:view',
   staff: 'staff:view',
-  cash: 'cash:manage',
+  cash: 'shifts:own',
   reports: 'reports:view',
 };
 
@@ -327,7 +329,13 @@ function RetailFlowShell() {
                 />
               )}
 
-              {activeSection === 'sales' && <SalesView shop={shop} />}
+              {activeSection === 'sales' && (
+                <SalesView
+                  shop={shop}
+                  staffList={staffList}
+                  onRefreshWorkspace={loadWorkspaceData}
+                />
+              )}
 
               {activeSection === 'customers' && <ModuleOverviewView kind="customers" />}
               {activeSection === 'suppliers' && <ModuleOverviewView kind="suppliers" />}
@@ -342,8 +350,17 @@ function RetailFlowShell() {
                 />
               )}
 
-              {activeSection === 'cash' && <ModuleOverviewView kind="cash" />}
-              {activeSection === 'reports' && <ModuleOverviewView kind="reports" />}
+              {activeSection === 'cash' && (
+                <CashManagementView
+                  terminals={terminals}
+                  staffList={staffList}
+                  onRefreshWorkspace={loadWorkspaceData}
+                />
+              )}
+
+              {activeSection === 'reports' && (
+                <ReportsView staffList={staffList} terminals={terminals} />
+              )}
 
               {activeSection === 'settings' && (
                 <SettingsView

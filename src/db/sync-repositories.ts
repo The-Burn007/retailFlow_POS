@@ -3,6 +3,7 @@ import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   products,
+  productVariations,
   saleItems,
   salePayments,
   sales,
@@ -554,6 +555,36 @@ export async function syncOfflineCashSale(
       });
     }
 
+    // Deduct variation stock atomically if any offline sale line referenced a variation
+    const qtyByVariation = new Map<number, number>();
+    for (const line of input.items) {
+      if (line.variationId) {
+        qtyByVariation.set(
+          line.variationId,
+          (qtyByVariation.get(line.variationId) ?? 0) + line.quantity
+        );
+      }
+    }
+    const sortedVariationIds = Array.from(qtyByVariation.keys()).sort((a, b) => a - b);
+    for (const variationId of sortedVariationIds) {
+      await tx.execute(
+        sql`SELECT id FROM product_variations WHERE id = ${variationId} AND shop_id = ${shop.id} FOR UPDATE`
+      );
+      const [varRow] = await tx
+        .select()
+        .from(productVariations)
+        .where(and(eq(productVariations.id, variationId), eq(productVariations.shopId, shop.id)))
+        .limit(1);
+      if (varRow) {
+        const deducted = qtyByVariation.get(variationId)!;
+        const nextVarQty = Math.max(0, varRow.stockQuantity - deducted);
+        await tx
+          .update(productVariations)
+          .set({ stockQuantity: nextVarQty, updatedAt: now })
+          .where(eq(productVariations.id, variationId));
+      }
+    }
+
     const mappedSale: SaleRecord = {
       id: numberedSale.id,
       shopId: numberedSale.shopId,
@@ -912,6 +943,43 @@ export async function syncProductUpdate(
       return mapSavedAckRow(opRow);
     }
 
+    if (input.barcode) {
+      const [barcodeClash] = await tx
+        .select()
+        .from(products)
+        .where(
+          and(
+            eq(products.shopId, shop.id),
+            eq(products.barcode, input.barcode),
+            ne(products.id, current.id)
+          )
+        )
+        .limit(1);
+      if (barcodeClash) {
+        const [opRow] = await tx
+          .insert(syncOperations)
+          .values({
+            shopId: shop.id,
+            operationId: input.operationId,
+            deviceId: input.deviceId || actor.deviceId,
+            terminalId: actor.terminalId,
+            actorStaffId: actor.staffId,
+            entity: 'product',
+            operation: 'update',
+            status: 'conflict',
+            resourceId: String(current.id),
+            serverReference: current.sku,
+            conflictReason: `Barcode "${input.barcode}" conflicts with existing product "${barcodeClash.name}".`,
+            responseSnapshot: {
+              conflictCode: 'BARCODE_CONFLICT',
+              serverSnapshot: mapFullProduct(barcodeClash) as unknown as Record<string, unknown>,
+            },
+          })
+          .returning();
+        return mapSavedAckRow(opRow);
+      }
+    }
+
     const [updated] = await tx
       .update(products)
       .set({
@@ -931,6 +999,23 @@ export async function syncProductUpdate(
       })
       .where(and(eq(products.id, current.id), eq(products.shopId, shop.id)))
       .returning();
+
+    if (updated.stockQuantity !== current.stockQuantity) {
+      await tx.insert(stockMovements).values({
+        shopId: shop.id,
+        productId: updated.id,
+        variationId: null,
+        movementType: 'adjustment',
+        quantityBefore: current.stockQuantity,
+        quantityDelta: updated.stockQuantity - current.stockQuantity,
+        quantityAfter: updated.stockQuantity,
+        unitCostCentsSnapshot: updated.purchasePriceCents,
+        reason: `Offline product sync update (${input.operationId})`,
+        reference: input.operationId,
+        actorStaffId: actor.staffId,
+        actorEmail: actor.email,
+      });
+    }
 
     const mapped = mapFullProduct(updated);
     const [opRow] = await tx

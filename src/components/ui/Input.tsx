@@ -15,6 +15,8 @@ export function TextField({
   className = '',
   ...rest
 }: TextFieldProps) {
+  const describedById = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
+
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-sm font-medium text-ink">
@@ -23,17 +25,20 @@ export function TextField({
       <input
         id={id}
         aria-invalid={error ? 'true' : undefined}
+        aria-describedby={describedById}
         className={`w-full min-h-11 rounded-[10px] border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-ink-muted/70 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${
           error ? 'border-status-danger' : 'border-line hover:border-[#cfc9be]'
         } ${className}`}
         {...rest}
       />
       {error ? (
-        <p role="alert" className="text-xs font-medium text-status-danger">
+        <p id={`${id}-error`} role="alert" className="text-xs font-medium text-status-danger">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-xs text-ink-muted">{hint}</p>
+        <p id={`${id}-hint`} className="text-xs text-ink-muted">
+          {hint}
+        </p>
       ) : null}
     </div>
   );
@@ -54,6 +59,8 @@ export function SelectField({
   className = '',
   ...rest
 }: SelectFieldProps) {
+  const hintId = hint ? `${id}-hint` : undefined;
+
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-sm font-medium text-ink">
@@ -61,7 +68,8 @@ export function SelectField({
       </label>
       <select
         id={id}
-        className={`w-full min-h-11 rounded-lg border border-line bg-surface px-3.5 py-2 text-sm text-ink transition-colors duration-150 hover:border-[#cfc9be] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${className}`}
+        aria-describedby={hintId}
+        className={`w-full min-h-11 rounded-[10px] border border-line bg-surface px-3.5 py-2 text-sm text-ink transition-colors duration-150 hover:border-[#cfc9be] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${className}`}
         {...rest}
       >
         {options.map((opt) => (
@@ -70,7 +78,11 @@ export function SelectField({
           </option>
         ))}
       </select>
-      {hint ? <p className="text-xs text-ink-muted">{hint}</p> : null}
+      {hint ? (
+        <p id={hintId} className="text-xs text-ink-muted">
+          {hint}
+        </p>
+      ) : null}
     </div>
   );
 }

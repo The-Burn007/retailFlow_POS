@@ -113,6 +113,15 @@ export function createAuthGuards(deps: AuthGuardDeps) {
         displayName,
       });
 
+      if (!staff) {
+        await reply.code(403).send({
+          error:
+            'Forbidden: Staff account must be created by the shop owner before signing in.',
+          code: 'STAFF_NOT_PROVISIONED',
+        });
+        return;
+      }
+
       if (!staff.isActive) {
         await reply.code(403).send({
           error: 'Forbidden: Staff account has been deactivated',

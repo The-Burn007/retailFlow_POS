@@ -32,7 +32,7 @@ const VALID_UNITS = new Set<UnitOfMeasure>([
  * Prevents spreadsheet formula injection (CSV injection) when exported files
  * are opened in Excel / LibreOffice Calc.
  */
-function sanitizeCsvCell(raw: string | number | boolean | null | undefined): string {
+export function sanitizeCsvCell(raw: string | number | boolean | null | undefined): string {
   if (raw === null || raw === undefined) return '';
   let str = String(raw);
   if (/^[=+\-@\t\r]/.test(str)) {
@@ -44,11 +44,29 @@ function sanitizeCsvCell(raw: string | number | boolean | null | undefined): str
   return str;
 }
 
+export function serializeRowsToCsv(
+  headers: readonly string[],
+  rows: Array<Array<string | number | boolean | null | undefined>>
+): string {
+  const headerLine = headers.map((h) => sanitizeCsvCell(h)).join(',');
+  const dataLines = rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(','));
+  return [headerLine, ...dataLines].join('\r\n');
+}
+
+function exactCentsToDecimal(cents: number): string {
+  const safe = Math.trunc(cents);
+  const sign = safe < 0 ? '-' : '';
+  const abs = Math.abs(safe);
+  const euros = Math.floor(abs / 100);
+  const rem = abs % 100;
+  return `${sign}${euros}.${String(rem).padStart(2, '0')}`;
+}
+
 export function serializeProductsToCsv(products: ProductRecord[]): string {
   const headerLine = PRODUCT_CSV_HEADERS.join(',');
   const lines = products.map((p) => {
-    const purchaseEur = ((p.purchasePriceCents ?? 0) / 100).toFixed(2);
-    const sellingEur = (p.unitPriceCents / 100).toFixed(2);
+    const purchaseEur = exactCentsToDecimal(p.purchasePriceCents ?? 0);
+    const sellingEur = exactCentsToDecimal(p.unitPriceCents);
     return [
       sanitizeCsvCell(p.sku),
       sanitizeCsvCell(p.barcode ?? ''),

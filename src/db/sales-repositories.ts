@@ -1114,7 +1114,7 @@ export async function confirmSale(
 
       await tx
         .update(products)
-        .set({ stockQuantity: nextStock, updatedAt: now })
+        .set({ stockQuantity: nextStock, version: productRow.version + 1, updatedAt: now })
         .where(eq(products.id, productId));
 
       await tx.insert(stockMovements).values({
@@ -1132,9 +1132,12 @@ export async function confirmSale(
       });
     }
 
-    // Deduct variation stock if any variation lines were sold
+    // Lock and deduct variation stock atomically if any variation lines were sold
     const sortedVariationIds = Array.from(qtyByVariation.keys()).sort((a, b) => a - b);
     for (const variationId of sortedVariationIds) {
+      await tx.execute(
+        sql`SELECT id FROM product_variations WHERE id = ${variationId} AND shop_id = ${shop.id} FOR UPDATE`
+      );
       const [varRow] = await tx
         .select()
         .from(productVariations)
@@ -1399,6 +1402,91 @@ export async function listSalesPaginated(
     pageSize,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   };
+}
+
+/**
+ * Un-clamped, filter-aware completed-sales loader exclusively for operational reporting
+ * and dashboard aggregation so reports never suffer silent 100-row pagination truncation.
+ */
+export async function listCompletedSalesForReporting(options: {
+  dateFrom?: string;
+  dateTo?: string;
+  staffUserId?: number;
+  paymentMethod?: string;
+  terminalId?: number;
+} = {}): Promise<SaleRecord[]> {
+  const shop = await ensureShopBootstrap();
+  const conditions = [eq(sales.shopId, shop.id), eq(sales.status, 'completed')];
+
+  if (options.paymentMethod && options.paymentMethod !== 'all') {
+    conditions.push(eq(sales.paymentMethod, options.paymentMethod));
+  }
+  if (options.terminalId && Number.isFinite(options.terminalId)) {
+    conditions.push(eq(sales.terminalId, options.terminalId));
+  }
+  if (options.staffUserId && Number.isFinite(options.staffUserId)) {
+    conditions.push(eq(sales.staffUserId, options.staffUserId));
+  }
+  if (options.dateFrom) {
+    const rawFrom =
+      options.dateFrom.length === 10 ? `${options.dateFrom}T00:00:00.000Z` : options.dateFrom;
+    const parsedFrom = new Date(rawFrom);
+    if (!Number.isNaN(parsedFrom.getTime())) {
+      conditions.push(gte(sql`coalesce(${sales.completedAt}, ${sales.occurredAt})`, parsedFrom));
+    }
+  }
+  if (options.dateTo) {
+    const rawTo =
+      options.dateTo.length === 10 ? `${options.dateTo}T23:59:59.999Z` : options.dateTo;
+    const parsedTo = new Date(rawTo);
+    if (!Number.isNaN(parsedTo.getTime())) {
+      conditions.push(lte(sql`coalesce(${sales.completedAt}, ${sales.occurredAt})`, parsedTo));
+    }
+  }
+
+  const rows = await db
+    .select()
+    .from(sales)
+    .where(and(...conditions))
+    .orderBy(desc(sales.occurredAt), desc(sales.id));
+
+  if (rows.length === 0) return [];
+
+  const itemsBySale = new Map<number, SaleItemRecord[]>();
+  const paymentsBySale = new Map<number, SalePaymentRecord[]>();
+
+  // Batch child fetches in chunks of 1000 sale IDs to stay well within PostgreSQL bind parameter limits
+  const CHUNK_SIZE = 1000;
+  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+    const chunkIds = rows.slice(i, i + CHUNK_SIZE).map((r) => r.id);
+    const [chunkItems, chunkPayments] = await Promise.all([
+      db
+        .select()
+        .from(saleItems)
+        .where(inArray(saleItems.saleId, chunkIds))
+        .orderBy(saleItems.id),
+      db
+        .select()
+        .from(salePayments)
+        .where(inArray(salePayments.saleId, chunkIds))
+        .orderBy(salePayments.id),
+    ]);
+
+    for (const item of chunkItems) {
+      const list = itemsBySale.get(item.saleId) ?? [];
+      list.push(mapSaleItem(item));
+      itemsBySale.set(item.saleId, list);
+    }
+    for (const payment of chunkPayments) {
+      const list = paymentsBySale.get(payment.saleId) ?? [];
+      list.push(mapSalePayment(payment));
+      paymentsBySale.set(payment.saleId, list);
+    }
+  }
+
+  return rows.map((row) =>
+    mapSaleRecord(row, itemsBySale.get(row.id) ?? [], paymentsBySale.get(row.id) ?? [])
+  );
 }
 
 function mapSuspendedSale(row: typeof suspendedSales.$inferSelect): SuspendedSaleRecord {

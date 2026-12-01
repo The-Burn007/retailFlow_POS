@@ -746,3 +746,226 @@ export const syncOperationsRelations = relations(syncOperations, ({ one }) => ({
   actor: one(staffUsers, { fields: [syncOperations.actorStaffId], references: [staffUsers.id] }),
 }));
 
+/**
+ * Cash drawer shift sessions tracking opening balances, cash sales, deposits,
+ * withdrawals, cash refunds, expected closing cash, actual cash count, and variance.
+ * All monetary figures are integer EUR cents (zero VAT/tax fields).
+ */
+export const cashShifts = pgTable(
+  'cash_shifts',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    shiftCode: text('shift_code').notNull(),
+    terminalId: integer('terminal_id')
+      .references(() => terminals.id, { onDelete: 'restrict' })
+      .notNull(),
+    terminalCodeSnapshot: text('terminal_code_snapshot').notNull().default(''),
+    openedByStaffId: integer('opened_by_staff_id')
+      .references(() => staffUsers.id, { onDelete: 'restrict' })
+      .notNull(),
+    openedByNameSnapshot: text('opened_by_name_snapshot').notNull().default(''),
+    closedByStaffId: integer('closed_by_staff_id').references(() => staffUsers.id, {
+      onDelete: 'set null',
+    }),
+    closedByNameSnapshot: text('closed_by_name_snapshot').notNull().default(''),
+    status: text('status').notNull().default('open'),
+    openingBalanceCents: integer('opening_balance_cents').notNull().default(0),
+    cashSalesCents: integer('cash_sales_cents').notNull().default(0),
+    cashDepositsCents: integer('cash_deposits_cents').notNull().default(0),
+    cashWithdrawalsCents: integer('cash_withdrawals_cents').notNull().default(0),
+    cashRefundsCents: integer('cash_refunds_cents').notNull().default(0),
+    expectedClosingCents: integer('expected_closing_cents').notNull().default(0),
+    actualCashCountCents: integer('actual_cash_count_cents'),
+    varianceCents: integer('variance_cents'),
+    openingNotes: text('opening_notes').notNull().default(''),
+    closingNotes: text('closing_notes').notNull().default(''),
+    openedAt: timestamp('opened_at').defaultNow().notNull(),
+    closedAt: timestamp('closed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('cash_shifts_shop_code_uidx').on(table.shopId, table.shiftCode),
+    uniqueIndex('cash_shifts_shop_terminal_open_uidx')
+      .on(table.shopId, table.terminalId)
+      .where(sql`${table.status} = 'open'`),
+    index('cash_shifts_shop_terminal_status_idx').on(table.shopId, table.terminalId, table.status),
+    index('cash_shifts_shop_opened_idx').on(table.shopId, table.openedAt),
+    check('cash_shifts_opening_non_negative', sql`${table.openingBalanceCents} >= 0`),
+    check('cash_shifts_sales_non_negative', sql`${table.cashSalesCents} >= 0`),
+    check('cash_shifts_deposits_non_negative', sql`${table.cashDepositsCents} >= 0`),
+    check('cash_shifts_withdrawals_non_negative', sql`${table.cashWithdrawalsCents} >= 0`),
+    check('cash_shifts_refunds_non_negative', sql`${table.cashRefundsCents} >= 0`),
+    check(
+      'cash_shifts_actual_non_negative',
+      sql`${table.actualCashCountCents} IS NULL OR ${table.actualCashCountCents} >= 0`
+    ),
+  ]
+);
+
+/**
+ * Full and partial refunds linked to completed sales with explicit refund authorization
+ * audit trail (processor + authorizer) and nullable future compliance hook (`fiscal_metadata`).
+ */
+export const refunds = pgTable(
+  'refunds',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    refundNumber: text('refund_number').notNull().unique(),
+    idempotencyKey: text('idempotency_key'),
+    saleId: integer('sale_id')
+      .references(() => sales.id, { onDelete: 'restrict' })
+      .notNull(),
+    saleNumberSnapshot: text('sale_number_snapshot').notNull().default(''),
+    terminalId: integer('terminal_id')
+      .references(() => terminals.id, { onDelete: 'restrict' })
+      .notNull(),
+    terminalCodeSnapshot: text('terminal_code_snapshot').notNull().default(''),
+    cashShiftId: integer('cash_shift_id').references(() => cashShifts.id, {
+      onDelete: 'set null',
+    }),
+    processedByStaffId: integer('processed_by_staff_id')
+      .references(() => staffUsers.id, { onDelete: 'restrict' })
+      .notNull(),
+    processedByNameSnapshot: text('processed_by_name_snapshot').notNull().default(''),
+    authorizedByStaffId: integer('authorized_by_staff_id')
+      .references(() => staffUsers.id, { onDelete: 'restrict' })
+      .notNull(),
+    authorizedByNameSnapshot: text('authorized_by_name_snapshot').notNull().default(''),
+    authorizedByRoleSnapshot: text('authorized_by_role_snapshot').notNull().default(''),
+    refundType: text('refund_type').notNull().default('full'),
+    refundMethod: text('refund_method').notNull().default('cash'),
+    amountCents: integer('amount_cents').notNull(),
+    reason: text('reason').notNull(),
+    restockItems: boolean('restock_items').notNull().default(true),
+    providerReference: text('provider_reference').notNull().default(''),
+    fiscalMetadata: jsonb('fiscal_metadata').$type<FiscalMetadataSlot | null>(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('refunds_shop_idempotency_uidx')
+      .on(table.shopId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    index('refunds_shop_created_idx').on(table.shopId, table.createdAt),
+    index('refunds_sale_idx').on(table.saleId),
+    index('refunds_shift_idx').on(table.cashShiftId),
+    check('refunds_amount_positive', sql`${table.amountCents} > 0`),
+  ]
+);
+
+/**
+ * Per-line refund snapshots ensuring exact partial refund quantity enforcement
+ * and historical unit price preservation.
+ */
+export const refundItems = pgTable(
+  'refund_items',
+  {
+    id: serial('id').primaryKey(),
+    refundId: integer('refund_id')
+      .references(() => refunds.id, { onDelete: 'cascade' })
+      .notNull(),
+    saleItemId: integer('sale_item_id')
+      .references(() => saleItems.id, { onDelete: 'restrict' })
+      .notNull(),
+    productId: integer('product_id')
+      .references(() => products.id, { onDelete: 'restrict' })
+      .notNull(),
+    productNameSnapshot: text('product_name_snapshot').notNull(),
+    skuSnapshot: text('sku_snapshot').notNull(),
+    quantity: integer('quantity').notNull(),
+    unitPriceCents: integer('unit_price_cents').notNull(),
+    lineRefundCents: integer('line_refund_cents').notNull(),
+    restocked: boolean('restocked').notNull().default(true),
+  },
+  (table) => [
+    index('refund_items_refund_idx').on(table.refundId),
+    index('refund_items_sale_item_idx').on(table.saleItemId),
+    check('refund_items_qty_positive', sql`${table.quantity} > 0`),
+    check('refund_items_line_non_negative', sql`${table.lineRefundCents} >= 0`),
+  ]
+);
+
+/**
+ * Immutable cash drawer movement ledger for deposits, withdrawals, and linked cash refunds.
+ */
+export const cashShiftMovements = pgTable(
+  'cash_shift_movements',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    shiftId: integer('shift_id')
+      .references(() => cashShifts.id, { onDelete: 'cascade' })
+      .notNull(),
+    movementType: text('movement_type').notNull(),
+    amountCents: integer('amount_cents').notNull(),
+    reason: text('reason').notNull(),
+    referenceCode: text('reference_code').notNull().default(''),
+    relatedRefundId: integer('related_refund_id').references(() => refunds.id, {
+      onDelete: 'set null',
+    }),
+    actorStaffId: integer('actor_staff_id')
+      .references(() => staffUsers.id, { onDelete: 'restrict' })
+      .notNull(),
+    actorNameSnapshot: text('actor_name_snapshot').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('cash_shift_movements_shift_idx').on(table.shiftId, table.createdAt),
+    index('cash_shift_movements_shop_idx').on(table.shopId, table.createdAt),
+    check('cash_shift_movements_amount_positive', sql`${table.amountCents} > 0`),
+  ]
+);
+
+export const cashShiftsRelations = relations(cashShifts, ({ one, many }) => ({
+  shop: one(shops, { fields: [cashShifts.shopId], references: [shops.id] }),
+  terminal: one(terminals, { fields: [cashShifts.terminalId], references: [terminals.id] }),
+  openedBy: one(staffUsers, { fields: [cashShifts.openedByStaffId], references: [staffUsers.id] }),
+  closedBy: one(staffUsers, { fields: [cashShifts.closedByStaffId], references: [staffUsers.id] }),
+  movements: many(cashShiftMovements),
+  refunds: many(refunds),
+}));
+
+export const refundsRelations = relations(refunds, ({ one, many }) => ({
+  shop: one(shops, { fields: [refunds.shopId], references: [shops.id] }),
+  sale: one(sales, { fields: [refunds.saleId], references: [sales.id] }),
+  terminal: one(terminals, { fields: [refunds.terminalId], references: [terminals.id] }),
+  cashShift: one(cashShifts, { fields: [refunds.cashShiftId], references: [cashShifts.id] }),
+  processedBy: one(staffUsers, {
+    fields: [refunds.processedByStaffId],
+    references: [staffUsers.id],
+  }),
+  authorizedBy: one(staffUsers, {
+    fields: [refunds.authorizedByStaffId],
+    references: [staffUsers.id],
+  }),
+  items: many(refundItems),
+}));
+
+export const refundItemsRelations = relations(refundItems, ({ one }) => ({
+  refund: one(refunds, { fields: [refundItems.refundId], references: [refunds.id] }),
+  saleItem: one(saleItems, { fields: [refundItems.saleItemId], references: [saleItems.id] }),
+  product: one(products, { fields: [refundItems.productId], references: [products.id] }),
+}));
+
+export const cashShiftMovementsRelations = relations(cashShiftMovements, ({ one }) => ({
+  shop: one(shops, { fields: [cashShiftMovements.shopId], references: [shops.id] }),
+  shift: one(cashShifts, { fields: [cashShiftMovements.shiftId], references: [cashShifts.id] }),
+  relatedRefund: one(refunds, {
+    fields: [cashShiftMovements.relatedRefundId],
+    references: [refunds.id],
+  }),
+  actor: one(staffUsers, {
+    fields: [cashShiftMovements.actorStaffId],
+    references: [staffUsers.id],
+  }),
+}));
+
+

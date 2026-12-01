@@ -77,13 +77,26 @@ export function DataTable<T>({
               const alignClass = col.align === 'right' ? 'text-right' : 'text-left';
               const isSorted = sortKey === col.key;
 
+              const ariaSort = col.sortValue
+                ? isSorted
+                  ? sortDir === 'asc'
+                    ? 'ascending'
+                    : 'descending'
+                  : 'none'
+                : undefined;
+
               return (
-                <th key={col.key} scope="col" className={`py-2.5 ${pad} font-semibold ${alignClass}`}>
+                <th
+                  key={col.key}
+                  scope="col"
+                  aria-sort={ariaSort}
+                  className={`py-2.5 ${pad} font-semibold ${alignClass}`}
+                >
                   {col.sortValue ? (
                     <button
                       type="button"
                       onClick={() => toggleSort(col.key)}
-                      className={`inline-flex items-center gap-1 min-h-9 rounded-[8px] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                      className={`inline-flex items-center gap-1 min-h-10 rounded-[8px] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                         col.align === 'right' ? 'flex-row-reverse' : ''
                       }`}
                     >

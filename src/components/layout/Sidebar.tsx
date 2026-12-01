@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -50,6 +51,17 @@ export function Sidebar({
   shopName,
 }: SidebarProps) {
   const { t } = useI18n();
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, onCloseMobile]);
 
   const items: Array<{ id: NavSection; label: string; icon: typeof LayoutGrid }> = [
     { id: 'dashboard', label: t.nav.dashboard, icon: LayoutGrid },
@@ -176,6 +188,9 @@ export function Sidebar({
       {/* Mobile Slide-Over Drawer */}
       {mobileOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
           className="fixed inset-0 z-40 md:hidden flex bg-[#182024]/55"
           onClick={(event) => {
             if (event.target === event.currentTarget) {

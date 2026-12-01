@@ -37,7 +37,8 @@ export type StockMovementType =
   | 'adjustment'
   | 'stock_count'
   | 'damage'
-  | 'sale';
+  | 'sale'
+  | 'return_restock';
 
 /**
  * Reserved structural slot for future Spanish fiscalisation & VAT compliance.
@@ -298,14 +299,27 @@ export interface CsvImportResult {
 
 export interface DashboardSummary {
   totalSalesCents: number;
+  totalRefundsCents?: number;
+  netSalesCents?: number;
   salesCount: number;
+  refundsCount?: number;
+  averageTicketCents?: number;
+  cashSalesCents?: number;
+  cardSalesCents?: number;
   activeProductsCount: number;
   lowStockCount: number;
+  outOfStockCount?: number;
+  inventoryCostValueCents?: number;
+  inventoryRetailValueCents?: number;
   activeTerminalsCount: number;
   activeStaffCount: number;
+  openShiftsCount?: number;
+  openShiftExpectedCashCents?: number;
   monthlySeries: Array<{
     monthKey: string;
     totalCents: number;
+    refundsCents?: number;
+    netCents?: number;
     salesCount: number;
   }>;
   topProducts: Array<{
@@ -314,6 +328,23 @@ export interface DashboardSummary {
     sku: string;
     unitsSold: number;
     revenueCents: number;
+  }>;
+  categoryBreakdown?: Array<{
+    category: string;
+    unitsSold: number;
+    revenueCents: number;
+    sharePct: number;
+  }>;
+  recentSales?: Array<{
+    id: number;
+    saleNumber: string;
+    cashierName: string;
+    terminalCode: string;
+    paymentMethod: PaymentMethod;
+    totalCents: number;
+    refundedCents: number;
+    status: SaleStatus;
+    occurredAt: string;
   }>;
 }
 
@@ -388,6 +419,10 @@ export interface SaleRecord {
   createdOffline?: boolean;
   syncOperationId?: string | null;
   idempotentReplay?: boolean;
+  refundedCents?: number;
+  netTotalCents?: number;
+  refundStatus?: 'none' | 'partially_refunded' | 'refunded';
+  refunds?: RefundRecord[];
 }
 
 export interface SuspendedSaleItemSnapshot {
@@ -647,4 +682,222 @@ export type OfflineSyncEngineStatus =
   | 'offline'
   | 'degraded'
   | 'conflict';
+
+// -----------------------------------------------------------------------------
+// Management & Reporting Modules (Refunds, Cash Shifts, Reports — ZERO VAT/Tax)
+// -----------------------------------------------------------------------------
+
+export type RefundType = 'full' | 'partial';
+export type RefundMethod = 'cash' | 'card_external';
+
+export interface RefundItemRecord {
+  id: number;
+  refundId: number;
+  saleItemId: number;
+  productId: number;
+  productNameSnapshot: string;
+  skuSnapshot: string;
+  quantity: number;
+  unitPriceCents: number;
+  lineRefundCents: number;
+  restocked: boolean;
+}
+
+export interface RefundRecord {
+  id: number;
+  shopId: number;
+  refundNumber: string;
+  saleId: number;
+  saleNumberSnapshot: string;
+  terminalId: number;
+  terminalCodeSnapshot: string;
+  cashShiftId: number | null;
+  processedByStaffId: number;
+  processedByName: string;
+  authorizedByStaffId: number;
+  authorizedByName: string;
+  authorizedByRole: StaffRole;
+  refundType: RefundType;
+  refundMethod: RefundMethod;
+  amountCents: number;
+  reason: string;
+  restockItems: boolean;
+  providerReference: string;
+  /** Reserved for future separate compliance module; strictly null in Phase 1. */
+  fiscalMetadata: FiscalMetadataSlot | null;
+  items: RefundItemRecord[];
+  createdAt: string;
+}
+
+export type CashShiftStatus = 'open' | 'closed';
+export type CashShiftMovementType = 'deposit' | 'withdrawal' | 'cash_refund';
+
+export interface CashShiftMovementRecord {
+  id: number;
+  shopId: number;
+  shiftId: number;
+  movementType: CashShiftMovementType;
+  amountCents: number;
+  reason: string;
+  referenceCode: string;
+  relatedRefundId: number | null;
+  actorStaffId: number;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface CashShiftRecord {
+  id: number;
+  shopId: number;
+  shiftCode: string;
+  terminalId: number;
+  terminalCodeSnapshot: string;
+  openedByStaffId: number;
+  openedByName: string;
+  closedByStaffId: number | null;
+  closedByName: string;
+  status: CashShiftStatus;
+  openingBalanceCents: number;
+  cashSalesCents: number;
+  cashDepositsCents: number;
+  cashWithdrawalsCents: number;
+  cashRefundsCents: number;
+  expectedClosingCents: number;
+  actualCashCountCents: number | null;
+  varianceCents: number | null;
+  openingNotes: string;
+  closingNotes: string;
+  openedAt: string;
+  closedAt: string | null;
+  movements: CashShiftMovementRecord[];
+}
+
+export type ReportGranularity = 'daily' | 'weekly' | 'monthly';
+
+export type ReportCsvDataset =
+  | 'sales_series'
+  | 'product_performance'
+  | 'category_performance'
+  | 'cashier_performance'
+  | 'refunds'
+  | 'low_stock'
+  | 'cash_shifts';
+
+export interface SalesTimeSeriesBucket {
+  periodKey: string;
+  label: string;
+  salesCount: number;
+  grossSalesCents: number;
+  refundsCount: number;
+  refundsCents: number;
+  netSalesCents: number;
+  averageTicketCents: number;
+}
+
+export interface ProductPerformanceRow {
+  productId: number;
+  sku: string;
+  name: string;
+  category: string;
+  unitsSold: number;
+  unitsRefunded: number;
+  netUnitsSold: number;
+  grossRevenueCents: number;
+  refundedCents: number;
+  netRevenueCents: number;
+  currentStock: number;
+  lowStockThreshold: number;
+}
+
+export interface CategoryPerformanceRow {
+  category: string;
+  productCount: number;
+  unitsSold: number;
+  grossRevenueCents: number;
+  refundedCents: number;
+  netRevenueCents: number;
+  sharePct: number;
+}
+
+export interface CashierPerformanceRow {
+  staffUserId: number;
+  cashierName: string;
+  salesCount: number;
+  grossSalesCents: number;
+  cashSalesCents: number;
+  cardSalesCents: number;
+  refundsCount: number;
+  refundsCents: number;
+  netSalesCents: number;
+  averageTicketCents: number;
+}
+
+export interface PaymentMethodBreakdown {
+  cashCents: number;
+  cashCount: number;
+  cashSharePct: number;
+  cardCents: number;
+  cardCount: number;
+  cardSharePct: number;
+  splitSalesCount: number;
+  totalCollectedCents: number;
+}
+
+export interface RefundReportSummary {
+  totalRefundsCount: number;
+  fullRefundsCount: number;
+  partialRefundsCount: number;
+  totalRefundedCents: number;
+  cashRefundedCents: number;
+  cardRefundedCents: number;
+  recentRefunds: RefundRecord[];
+}
+
+export interface LowStockReportRow {
+  productId: number;
+  sku: string;
+  name: string;
+  category: string;
+  supplierName: string;
+  stockQuantity: number;
+  lowStockThreshold: number;
+  purchasePriceCents: number;
+  unitPriceCents: number;
+  deficitUnits: number;
+}
+
+export interface ReportsOverviewResponse {
+  filters: {
+    granularity: ReportGranularity;
+    dateFrom: string | null;
+    dateTo: string | null;
+    staffUserId: number | null;
+    paymentMethod: string | null;
+    terminalId: number | null;
+  };
+  kpis: {
+    grossSalesCents: number;
+    totalRefundsCents: number;
+    netSalesCents: number;
+    salesCount: number;
+    refundsCount: number;
+    averageTransactionValueCents: number;
+    inventoryCostValueCents: number;
+    inventoryRetailValueCents: number;
+    potentialGrossMarginCents: number;
+    totalActiveSkus: number;
+    totalStockUnits: number;
+    lowStockCount: number;
+    outOfStockCount: number;
+  };
+  periodSeries: SalesTimeSeriesBucket[];
+  paymentBreakdown: PaymentMethodBreakdown;
+  productPerformance: ProductPerformanceRow[];
+  categoryPerformance: CategoryPerformanceRow[];
+  cashierPerformance: CashierPerformanceRow[];
+  refundReport: RefundReportSummary;
+  lowStockProducts: LowStockReportRow[];
+  generatedAt: string;
+}
+
 

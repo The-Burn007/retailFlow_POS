@@ -479,6 +479,61 @@ export const syncOperationRequestSchema = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 
+export const createSaleRefundSchema = z.object({
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(8)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_.:-]+$/, 'idempotencyKey contains invalid characters')
+    .optional(),
+  refundMethod: z.enum(['cash', 'card_external']).default('cash'),
+  reason: z.string().trim().min(3, 'Refund reason is required').max(240),
+  restockItems: z.boolean().default(true),
+  providerReference: z.string().trim().max(120).optional().default(''),
+  items: z
+    .array(
+      z.object({
+        saleItemId: z.number().int().positive(),
+        quantity: z.number().int().positive().max(10_000),
+      })
+    )
+    .min(1, 'Select at least one line item to refund')
+    .max(200),
+  /** Optional manager/owner credential override required when a cashier initiates a refund */
+  authorizerEmail: z.string().trim().email().optional(),
+  authorizerPassword: z.string().min(1).max(200).optional(),
+});
+
+export const openCashShiftSchema = z.object({
+  terminalId: z.number().int().positive().nullable().optional(),
+  openingBalanceCents: z.number().int().min(0).max(100_000_000),
+  openingNotes: z.string().trim().max(240).optional().default(''),
+});
+
+export const cashShiftMovementSchema = z.object({
+  movementType: z.enum(['deposit', 'withdrawal']),
+  amountCents: z.number().int().positive().max(100_000_000),
+  reason: z.string().trim().min(2, 'Reason is required').max(200),
+  referenceCode: z.string().trim().max(64).optional().default(''),
+});
+
+export const closeCashShiftSchema = z.object({
+  actualCashCountCents: z.number().int().min(0).max(100_000_000),
+  closingNotes: z.string().trim().max(240).optional().default(''),
+});
+
+export const reportCsvDatasetSchema = z.enum([
+  'sales_series',
+  'product_performance',
+  'category_performance',
+  'cashier_performance',
+  'refunds',
+  'low_stock',
+  'cash_shifts',
+]);
+
+
 
 
 

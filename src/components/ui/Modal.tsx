@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -24,6 +24,7 @@ export function Modal({
   closeLabel = 'Close',
   size = 'md',
 }: ModalProps) {
+  const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -75,7 +76,7 @@ export function Modal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#182024]/50"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="rf-modal-title"
+      aria-labelledby={titleId}
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -88,7 +89,7 @@ export function Modal({
         className={`w-full ${sizeClasses[size]} rounded-[14px] bg-surface border border-line rf-popover-shadow max-h-[90vh] flex flex-col focus:outline-none`}
       >
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-line">
-          <h2 id="rf-modal-title" className="text-base font-semibold text-ink">
+          <h2 id={titleId} className="text-base font-semibold text-ink">
             {title}
           </h2>
           <button

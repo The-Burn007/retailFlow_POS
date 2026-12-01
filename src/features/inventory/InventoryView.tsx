@@ -324,6 +324,8 @@ export function InventoryView({
         return t.inventory.movementTypeStockCount;
       case 'sale':
         return t.inventory.movementTypeSale;
+      case 'return_restock':
+        return t.inventory.movementTypeReturnRestock;
       case 'initial':
       default:
         return t.inventory.movementTypeInitial;

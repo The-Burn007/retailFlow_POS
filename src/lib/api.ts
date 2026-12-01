@@ -2,6 +2,8 @@ import type { Permission } from '../shared/permissions.ts';
 import type {
   ActivityLogRecord,
   CardAdapterId,
+  CashShiftMovementRecord,
+  CashShiftRecord,
   CategoryRecord,
   CsvImportResult,
   DashboardSummary,
@@ -9,6 +11,11 @@ import type {
   PaymentAttemptStatus,
   PaymentLegMethod,
   ProductRecord,
+  RefundMethod,
+  RefundRecord,
+  ReportCsvDataset,
+  ReportGranularity,
+  ReportsOverviewResponse,
   SalePaymentRecord,
   SaleRecord,
   SessionInfo,
@@ -303,6 +310,47 @@ export interface SuspendSalePayload {
   label: string;
   terminalId?: number | null;
   items: SaleLineInputPayload[];
+}
+
+export interface CreateSaleRefundPayload {
+  items: Array<{
+    saleItemId: number;
+    quantity: number;
+  }>;
+  refundMethod: RefundMethod;
+  reason: string;
+  restockItems?: boolean;
+  providerReference?: string;
+  idempotencyKey?: string;
+  authorizerEmail?: string;
+  authorizerPassword?: string;
+}
+
+export interface OpenCashShiftPayload {
+  terminalId?: number | null;
+  openingBalanceCents: number;
+  openingNotes?: string;
+}
+
+export interface CashShiftMovementPayload {
+  movementType: 'deposit' | 'withdrawal';
+  amountCents: number;
+  reason: string;
+  referenceCode?: string;
+}
+
+export interface CloseCashShiftPayload {
+  actualCashCountCents: number;
+  closingNotes?: string;
+}
+
+export interface ReportsFilterParams {
+  granularity?: ReportGranularity;
+  dateFrom?: string;
+  dateTo?: string;
+  staffUserId?: number;
+  paymentMethod?: string;
+  terminalId?: number;
 }
 
 export const apiClient = {
@@ -692,6 +740,7 @@ export const apiClient = {
       status?: string;
       paymentMethod?: string;
       terminalId?: number;
+      staffUserId?: number;
       dateFrom?: string;
       dateTo?: string;
       page?: number;
@@ -703,6 +752,7 @@ export const apiClient = {
     if (params.status) qs.set('status', params.status);
     if (params.paymentMethod) qs.set('paymentMethod', params.paymentMethod);
     if (params.terminalId) qs.set('terminalId', String(params.terminalId));
+    if (params.staffUserId) qs.set('staffUserId', String(params.staffUserId));
     if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
     if (params.dateTo) qs.set('dateTo', params.dateTo);
     if (params.page) qs.set('page', String(params.page));
@@ -712,6 +762,136 @@ export const apiClient = {
 
   getSaleById(token: string, saleId: number) {
     return requestJson<SaleRecord>(`/api/sales/${saleId}`, token);
+  },
+
+  createSaleRefund(token: string, saleId: number, payload: CreateSaleRefundPayload) {
+    return requestJson<{ refund: RefundRecord; sale: SaleRecord }>(
+      `/api/sales/${saleId}/refunds`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  listRefunds(
+    token: string,
+    params: {
+      saleId?: number;
+      staffUserId?: number;
+      refundMethod?: RefundMethod;
+      dateFrom?: string;
+      dateTo?: string;
+    } = {}
+  ) {
+    const qs = new URLSearchParams();
+    if (params.saleId) qs.set('saleId', String(params.saleId));
+    if (params.staffUserId) qs.set('staffUserId', String(params.staffUserId));
+    if (params.refundMethod) qs.set('refundMethod', params.refundMethod);
+    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params.dateTo) qs.set('dateTo', params.dateTo);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<RefundRecord[]>(`/api/refunds${suffix}`, token);
+  },
+
+  listCashShifts(
+    token: string,
+    params: {
+      status?: 'open' | 'closed';
+      terminalId?: number;
+      staffUserId?: number;
+      dateFrom?: string;
+      dateTo?: string;
+    } = {}
+  ) {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.terminalId) qs.set('terminalId', String(params.terminalId));
+    if (params.staffUserId) qs.set('staffUserId', String(params.staffUserId));
+    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params.dateTo) qs.set('dateTo', params.dateTo);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<{ scope: 'all' | 'own'; items: CashShiftRecord[] }>(
+      `/api/cash-shifts${suffix}`,
+      token
+    );
+  },
+
+  openCashShift(token: string, payload: OpenCashShiftPayload) {
+    return requestJson<CashShiftRecord>('/api/cash-shifts/open', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  recordCashShiftMovement(token: string, shiftId: number, payload: CashShiftMovementPayload) {
+    return requestJson<{ shift: CashShiftRecord; movement: CashShiftMovementRecord }>(
+      `/api/cash-shifts/${shiftId}/movements`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  closeCashShift(token: string, shiftId: number, payload: CloseCashShiftPayload) {
+    return requestJson<CashShiftRecord>(`/api/cash-shifts/${shiftId}/close`, token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getReportsOverview(token: string, params: ReportsFilterParams = {}) {
+    const qs = new URLSearchParams();
+    if (params.granularity) qs.set('granularity', params.granularity);
+    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params.dateTo) qs.set('dateTo', params.dateTo);
+    if (params.staffUserId) qs.set('staffUserId', String(params.staffUserId));
+    if (params.paymentMethod) qs.set('paymentMethod', params.paymentMethod);
+    if (params.terminalId) qs.set('terminalId', String(params.terminalId));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<ReportsOverviewResponse>(`/api/reports/overview${suffix}`, token);
+  },
+
+  async exportReportCsv(
+    token: string,
+    dataset: ReportCsvDataset,
+    params: ReportsFilterParams = {}
+  ): Promise<{ filename: string; csv: string }> {
+    const qs = new URLSearchParams();
+    qs.set('dataset', dataset);
+    if (params.granularity) qs.set('granularity', params.granularity);
+    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params.dateTo) qs.set('dateTo', params.dateTo);
+    if (params.staffUserId) qs.set('staffUserId', String(params.staffUserId));
+    if (params.paymentMethod) qs.set('paymentMethod', params.paymentMethod);
+    if (params.terminalId) qs.set('terminalId', String(params.terminalId));
+
+    const response = await fetch(`/api/reports/export?${qs.toString()}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-RetailFlow-Client': getTrustedClientIdentifier(),
+      },
+    });
+    if (!response.ok) {
+      const contentType = response.headers.get('content-type') ?? '';
+      const data = contentType.includes('application/json') ? await response.json() : null;
+      const record = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+      throw new ApiError(
+        record && typeof record.error === 'string'
+          ? record.error
+          : `Unable to export report (${response.status})`,
+        response.status,
+        { code: record && typeof record.code === 'string' ? record.code : undefined }
+      );
+    }
+    const disposition = response.headers.get('content-disposition') ?? '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] ?? `retailflow-${dataset}.csv`;
+    const csv = await response.text();
+    return { filename, csv };
   },
 
   listSuspendedSales(token: string) {

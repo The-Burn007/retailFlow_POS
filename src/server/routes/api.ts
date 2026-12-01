@@ -15,9 +15,12 @@ import { AuthRateLimiter } from '../rate-limit.ts';
 import {
   addSalePaymentSchema,
   cancelSaleSchema,
+  cashShiftMovementSchema,
   categoryInputSchema,
   changePasswordSchema,
+  closeCashShiftSchema,
   createSaleDraftSchema,
+  createSaleRefundSchema,
   createStaffSchema,
   csvImportSchema,
   hardwareCashDrawerCommandSchema,
@@ -26,12 +29,14 @@ import {
   hardwarePrintRequestSchema,
   hardwareTestPrintSchema,
   imageUploadSchema,
+  openCashShiftSchema,
   ownerSetupSchema,
   passwordResetConfirmSchema,
   passwordResetRequestSchema,
   positiveIntParamSchema,
   productInputSchema,
   reconcileSalePaymentSchema,
+  reportCsvDatasetSchema,
   shopUpdateSchema,
   staffLoginSchema,
   staffRoleSchema,
@@ -65,6 +70,7 @@ import {
   parseAndValidateProductsCsv,
   serializeProductsToCsv,
 } from '../../shared/csv.ts';
+import { exportReportDatasetToCsv } from '../../shared/reporting.ts';
 import { getPermissionsForRole, hasPermission } from '../../shared/permissions.ts';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 
@@ -85,9 +91,73 @@ export async function registerApiRoutes(
 ): Promise<void> {
   const repos = options.repos ?? defaultRepos;
   const rateLimiter = options.rateLimiter ?? new AuthRateLimiter();
+  const ipLoginRateLimiter = new AuthRateLimiter(25, 15 * 60 * 1000);
+  const refundOverrideLimiter = new AuthRateLimiter(5, 10 * 60 * 1000);
   const paymentAdapters = options.paymentAdapters ?? createDefaultPaymentAdapterRegistry();
   const hardwareRegistry = options.hardwareRegistry ?? createDefaultHardwareDeviceRegistry();
   const resolveSessionTtlMs = () => options.sessionTtlMs ?? getSessionTtlMs();
+
+  // Baseline HTTP security headers (iframe-compatible for preview runtime)
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (!reply.getHeader('x-content-type-options')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+    }
+    if (!reply.getHeader('referrer-policy')) {
+      reply.header('Referrer-Policy', 'no-referrer');
+    }
+    if (!reply.getHeader('permissions-policy')) {
+      reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    }
+    if (
+      request.url.startsWith('/api/') &&
+      !request.url.startsWith('/api/uploads/product-images/') &&
+      !reply.getHeader('cache-control')
+    ) {
+      reply.header('Cache-Control', 'no-store');
+    }
+    return payload;
+  });
+
+  // Centralized 500 sanitizer so no route catch block can leak raw SQL errors or internals
+  // (preserves structured 503 service-unavailable payloads such as printer PAPER_OUT diagnostics)
+  app.addHook('preSerialization', async (request, reply, payload) => {
+    if (
+      reply.statusCode === 500 &&
+      payload &&
+      typeof payload === 'object' &&
+      !Array.isArray(payload)
+    ) {
+      const rec = payload as Record<string, unknown>;
+      request.log.error(
+        { statusCode: reply.statusCode, originalError: rec.error },
+        'Sanitized 500 API error response'
+      );
+      return {
+        error: 'An internal server error occurred.',
+        code: typeof rec.code === 'string' ? rec.code : 'INTERNAL_SERVER_ERROR',
+      };
+    }
+    return payload;
+  });
+
+  // Global error handler ensures unhandled errors never leak SQL schemas or stack traces
+  app.setErrorHandler((error, request, reply) => {
+    const statusCode =
+      typeof (error as { statusCode?: number }).statusCode === 'number'
+        ? (error as { statusCode: number }).statusCode
+        : 500;
+    if (statusCode >= 500) {
+      request.log.error(error, 'Unhandled API server error');
+      return reply.code(500).send({
+        error: 'An internal server error occurred.',
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+    }
+    return reply.code(statusCode).send({
+      error: error instanceof Error ? error.message : 'Request failed',
+      code: (error as { code?: string }).code ?? 'REQUEST_ERROR',
+    });
+  });
 
   const { requireAuth, requirePermission } = createAuthGuards({
     findSessionByTokenHash: repos.findSessionByTokenHash,
@@ -108,8 +178,8 @@ export async function registerApiRoutes(
       const ownerExists = await repos.hasActiveOwner();
       return { requiresOwnerSetup: !ownerExists };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to check setup status';
-      return reply.code(500).send({ error: message });
+      console.error('Setup status lookup failed:', error);
+      return reply.code(500).send({ error: 'Unable to check setup status.' });
     }
   });
 
@@ -211,12 +281,18 @@ export async function registerApiRoutes(
     }
 
     const rateKey = `login:${request.ip}:${parsed.data.email}`;
+    const ipRateKey = `login-ip:${request.ip}`;
     const limit = rateLimiter.checkAndConsume(rateKey);
-    if (!limit.allowed) {
+    const ipLimit = ipLoginRateLimiter.checkAndConsume(ipRateKey);
+    if (!limit.allowed || !ipLimit.allowed) {
+      const retryAfter = Math.max(limit.retryAfterSec, ipLimit.retryAfterSec);
       return reply
         .code(429)
-        .header('Retry-After', String(limit.retryAfterSec))
-        .send({ error: 'Too many sign-in attempts. Please try again later.' });
+        .header('Retry-After', String(retryAfter))
+        .send({
+          error: 'Too many sign-in attempts. Please try again later.',
+          code: 'RATE_LIMITED',
+        });
     }
 
     try {
@@ -272,6 +348,7 @@ export async function registerApiRoutes(
       }
 
       rateLimiter.reset(rateKey);
+      ipLoginRateLimiter.reset(ipRateKey);
 
       const shop = await repos.ensureShopBootstrap();
       const terminal = parsed.data.terminalCode
@@ -457,6 +534,8 @@ export async function registerApiRoutes(
 
       const nextHash = await hashPassword(parsed.data.newPassword);
       await repos.updateStaffPassword(actor.id, nextHash, false);
+      // Invalidate all other sessions for this staff member immediately after password rotation
+      await repos.revokeOtherStaffSessions(actor.id, request.sessionTokenHash);
 
       await repos.recordActivityLog({
         shopId: actor.shopId,
@@ -471,8 +550,8 @@ export async function registerApiRoutes(
 
       return { ok: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to change password';
-      return reply.code(500).send({ error: message });
+      console.error('Password change failed:', error);
+      return reply.code(500).send({ error: 'Unable to change password.' });
     }
   });
 
@@ -1640,24 +1719,35 @@ export async function registerApiRoutes(
         status?: string;
         paymentMethod?: string;
         terminalId?: string;
+        staffUserId?: string;
         dateFrom?: string;
         dateTo?: string;
         page?: string;
         pageSize?: string;
       };
       const canViewAllSales = hasPermission(actor.role, 'sales:view');
+      const requestedStaffId = q.staffUserId ? Number.parseInt(q.staffUserId, 10) : undefined;
       try {
-        return await repos.listSalesPaginated({
+        const result = await repos.listSalesPaginated({
           search: q.search,
           status: q.status,
           paymentMethod: q.paymentMethod,
           terminalId: q.terminalId ? Number.parseInt(q.terminalId, 10) : undefined,
-          staffUserId: canViewAllSales ? undefined : actor.id,
+          staffUserId: canViewAllSales
+            ? Number.isFinite(requestedStaffId)
+              ? requestedStaffId
+              : undefined
+            : actor.id,
           dateFrom: q.dateFrom,
           dateTo: q.dateTo,
           page: q.page ? Number.parseInt(q.page, 10) : 1,
           pageSize: q.pageSize ? Number.parseInt(q.pageSize, 10) : 20,
         });
+        const enrichedItems = await repos.attachRefundSummariesToSales(result.items);
+        return {
+          ...result,
+          items: enrichedItems,
+        };
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unable to load sales history';
         return reply.code(500).send({ error: message });
@@ -1716,7 +1806,8 @@ export async function registerApiRoutes(
             code: 'PERMISSION_DENIED',
           });
         }
-        return sale;
+        const [enriched] = await repos.attachRefundSummariesToSales([sale]);
+        return enriched;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unable to load sale';
         return reply.code(500).send({ error: message });
@@ -2049,6 +2140,38 @@ export async function registerApiRoutes(
       }
 
       const actor = request.staffUser!;
+
+      // Enforce cash drawer authorization even when triggered via ESC/POS receipt print
+      if (parsed.data.receipt.openCashDrawer && !hasPermission(actor.role, 'cash:manage')) {
+        const saleVerification = await verifyCompletedCashSaleForDrawer(
+          parsed.data.receipt.saleNumber
+        );
+        if (!saleVerification.verified) {
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'hardware.cash_drawer_denied',
+            targetType: 'printer',
+            targetId: parsed.data.adapterId ?? 'default',
+            metadata: {
+              via: 'printer_print',
+              saleNumber: parsed.data.receipt.saleNumber,
+              requiredPermission: 'cash:manage',
+              verificationReason: saleVerification.reason,
+            },
+            ipAddress: request.ip,
+          });
+          return reply.code(403).send({
+            error:
+              'Opening the cash drawer during receipt print requires a verified completed cash sale or Manager/Owner authorization (cash:manage).',
+            code: 'CASH_DRAWER_PERMISSION_DENIED',
+            requiredPermission: 'cash:manage',
+          });
+        }
+      }
+
       try {
         const adapter = hardwareRegistry.getPrinterAdapter(parsed.data.adapterId);
         const result =
@@ -2079,8 +2202,8 @@ export async function registerApiRoutes(
         if (error instanceof repos.DomainConflictError) {
           return reply.code(error.status).send({ error: error.message, code: error.code });
         }
-        const message = error instanceof Error ? error.message : 'Unable to print receipt';
-        return reply.code(500).send({ error: message });
+        console.error('Hardware receipt print error:', error);
+        return reply.code(500).send({ error: 'Unable to print receipt.' });
       }
     }
   );
@@ -2104,6 +2227,31 @@ export async function registerApiRoutes(
       }
 
       const actor = request.staffUser!;
+
+      // Diagnostic test prints with cash drawer kick require explicit cash:manage permission
+      if (parsed.data.openCashDrawer && !hasPermission(actor.role, 'cash:manage')) {
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'hardware.cash_drawer_denied',
+          targetType: 'printer',
+          targetId: parsed.data.adapterId ?? 'default',
+          metadata: {
+            via: 'printer_test',
+            requiredPermission: 'cash:manage',
+          },
+          ipAddress: request.ip,
+        });
+        return reply.code(403).send({
+          error:
+            'Triggering the cash drawer during a diagnostic test print requires Manager or Owner authorization (cash:manage).',
+          code: 'CASH_DRAWER_PERMISSION_DENIED',
+          requiredPermission: 'cash:manage',
+        });
+      }
+
       try {
         const shop = await repos.ensureShopBootstrap();
         const adapter = hardwareRegistry.getPrinterAdapter(parsed.data.adapterId);
@@ -2179,8 +2327,8 @@ export async function registerApiRoutes(
         if (error instanceof repos.DomainConflictError) {
           return reply.code(error.status).send({ error: error.message, code: error.code });
         }
-        const message = error instanceof Error ? error.message : 'Unable to run printer test';
-        return reply.code(500).send({ error: message });
+        console.error('Hardware printer test error:', error);
+        return reply.code(500).send({ error: 'Unable to run printer test.' });
       }
     }
   );
@@ -2896,6 +3044,469 @@ export async function registerApiRoutes(
           return reply.code(error.status).send({ error: error.message, code: error.code });
         }
         const message = error instanceof Error ? error.message : 'Unable to process sync operation';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Management & Reporting Modules: Refunds & Authorization
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/sales/:id/refunds',
+    { preHandler: [requireAuth, requirePermission('pos:operate')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = createSaleRefundSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid refund request payload',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+
+      const actor = request.staffUser!;
+      let authorizer = {
+        staffId: actor.id,
+        displayName: actor.displayName,
+        email: actor.email,
+        role: actor.role,
+      };
+
+      // Server-side refund authorization enforcement:
+      // OWNER / MANAGER have `sales:refund` directly.
+      // CASHIER must supply valid active MANAGER/OWNER override credentials.
+      if (!hasPermission(actor.role, 'sales:refund')) {
+        const { authorizerEmail, authorizerPassword } = bodyParsed.data;
+        if (!authorizerEmail || !authorizerPassword) {
+          return reply.code(403).send({
+            error:
+              'Manager or Owner authorization is required to process refunds.',
+            code: 'REFUND_AUTHORIZATION_REQUIRED',
+            requiredPermission: 'sales:refund',
+            currentRole: actor.role,
+          });
+        }
+
+        const overrideRateKey = `refund-override:${request.ip}:${actor.id}:${authorizerEmail.toLowerCase()}`;
+        const overrideLimit = refundOverrideLimiter.checkAndConsume(overrideRateKey);
+        if (!overrideLimit.allowed) {
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'sale.refund_authorization_rate_limited',
+            targetType: 'sale',
+            targetId: String(idParsed.data),
+            metadata: { attemptedAuthorizerEmail: authorizerEmail },
+            ipAddress: request.ip,
+          });
+          return reply
+            .code(429)
+            .header('Retry-After', String(overrideLimit.retryAfterSec))
+            .send({
+              error: 'Too many failed refund authorization attempts. Please wait and try again.',
+              code: 'REFUND_OVERRIDE_RATE_LIMITED',
+            });
+        }
+
+        const overrideAuth = await repos.findStaffAuthByEmail(authorizerEmail);
+        if (
+          !overrideAuth ||
+          !overrideAuth.staff.isActive ||
+          !overrideAuth.passwordHash ||
+          !hasPermission(overrideAuth.staff.role, 'sales:refund') ||
+          !(await verifyPassword(authorizerPassword, overrideAuth.passwordHash))
+        ) {
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'sale.refund_authorization_denied',
+            targetType: 'sale',
+            targetId: String(idParsed.data),
+            metadata: { attemptedAuthorizerEmail: authorizerEmail },
+            ipAddress: request.ip,
+          });
+          return reply.code(403).send({
+            error: 'Invalid or unauthorized Manager/Owner credentials for refund approval.',
+            code: 'REFUND_AUTHORIZATION_INVALID',
+          });
+        }
+
+        refundOverrideLimiter.reset(overrideRateKey);
+
+        authorizer = {
+          staffId: overrideAuth.staff.id,
+          displayName: overrideAuth.staff.displayName,
+          email: overrideAuth.staff.email,
+          role: overrideAuth.staff.role,
+        };
+      }
+
+      try {
+        const result = await repos.createSaleRefund(
+          idParsed.data,
+          {
+            idempotencyKey: bodyParsed.data.idempotencyKey,
+            refundMethod: bodyParsed.data.refundMethod,
+            reason: bodyParsed.data.reason,
+            restockItems: bodyParsed.data.restockItems,
+            providerReference: bodyParsed.data.providerReference,
+            items: bodyParsed.data.items,
+          },
+          {
+            staffId: actor.id,
+            displayName: actor.displayName,
+            email: actor.email,
+            role: actor.role,
+            terminalId: request.sessionInfo?.terminalId ?? null,
+          },
+          authorizer
+        );
+
+        if (!result.idempotentReplay) {
+          await repos.recordActivityLog({
+            shopId: actor.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'sale.refunded',
+            targetType: 'refund',
+            targetId: result.refund.refundNumber,
+            metadata: {
+              saleId: idParsed.data,
+              saleNumber: result.refund.saleNumberSnapshot,
+              refundType: result.refund.refundType,
+              refundMethod: result.refund.refundMethod,
+              amountCents: result.refund.amountCents,
+              restockItems: result.refund.restockItems,
+              authorizedByStaffId: authorizer.staffId,
+              authorizedByEmail: authorizer.email,
+              authorizedByRole: authorizer.role,
+            },
+            ipAddress: request.ip,
+          });
+        }
+
+        return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        console.error('Sale refund processing error:', error);
+        return reply.code(500).send({ error: 'Unable to process refund.' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/refunds',
+    { preHandler: [requireAuth, requirePermission('sales:view')] },
+    async (request, reply) => {
+      const q = request.query as {
+        dateFrom?: string;
+        dateTo?: string;
+        staffUserId?: string;
+        refundMethod?: 'cash' | 'card_external' | 'all';
+        limit?: string;
+      };
+      try {
+        const parsedStaffId = q.staffUserId ? Number.parseInt(q.staffUserId, 10) : undefined;
+        const parsedLimit = q.limit ? Number.parseInt(q.limit, 10) : undefined;
+        const items = await repos.listRefunds({
+          dateFrom: q.dateFrom,
+          dateTo: q.dateTo,
+          staffUserId: Number.isFinite(parsedStaffId) ? parsedStaffId : undefined,
+          refundMethod: q.refundMethod,
+          limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+        });
+        return { items };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load refunds';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Management & Reporting Modules: Cash Management (Shifts & Reconciliation)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/cash-shifts',
+    { preHandler: [requireAuth, requirePermission('shifts:own')] },
+    async (request, reply) => {
+      const actor = request.staffUser!;
+      const q = request.query as {
+        status?: 'open' | 'closed' | 'all';
+        terminalId?: string;
+        staffUserId?: string;
+        limit?: string;
+      };
+      const canManageAll = hasPermission(actor.role, 'cash:manage');
+      const requestedStaffId = q.staffUserId ? Number.parseInt(q.staffUserId, 10) : undefined;
+      const requestedTerminalId = q.terminalId ? Number.parseInt(q.terminalId, 10) : undefined;
+      try {
+        const items = await repos.listCashShifts({
+          status: q.status,
+          terminalId: Number.isFinite(requestedTerminalId) ? requestedTerminalId : undefined,
+          staffUserId: canManageAll
+            ? Number.isFinite(requestedStaffId)
+              ? requestedStaffId
+              : undefined
+            : actor.id,
+          limit: q.limit ? Number.parseInt(q.limit, 10) : undefined,
+        });
+        return { items, scope: canManageAll ? 'all' : 'own' };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load cash shifts';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/cash-shifts/open',
+    { preHandler: [requireAuth, requirePermission('shifts:own')] },
+    async (request, reply) => {
+      const parsed = openCashShiftSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid cash shift opening payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const shift = await repos.openCashShift(parsed.data, {
+          staffId: actor.id,
+          displayName: actor.displayName,
+          email: actor.email,
+          role: actor.role,
+          terminalId: request.sessionInfo?.terminalId ?? null,
+        });
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'cash_shift.opened',
+          targetType: 'cash_shift',
+          targetId: shift.shiftCode,
+          metadata: {
+            terminalCode: shift.terminalCodeSnapshot,
+            openingBalanceCents: shift.openingBalanceCents,
+          },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(shift);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to open cash shift';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/cash-shifts/:id/movements',
+    { preHandler: [requireAuth, requirePermission('shifts:own')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = cashShiftMovementSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid cash movement payload',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const existing = await repos.getCashShiftById(idParsed.data);
+        if (!existing) {
+          return reply.code(404).send({ error: 'Cash shift not found' });
+        }
+        if (!hasPermission(actor.role, 'cash:manage') && existing.openedByStaffId !== actor.id) {
+          return reply.code(403).send({
+            error: 'You can only record cash movements on your own active shift.',
+            code: 'PERMISSION_DENIED',
+          });
+        }
+        const updated = await repos.recordCashShiftMovement(idParsed.data, bodyParsed.data, {
+          staffId: actor.id,
+          displayName: actor.displayName,
+          email: actor.email,
+          role: actor.role,
+          terminalId: request.sessionInfo?.terminalId ?? null,
+        });
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: `cash_shift.${bodyParsed.data.movementType}`,
+          targetType: 'cash_shift',
+          targetId: updated.shiftCode,
+          metadata: {
+            amountCents: bodyParsed.data.amountCents,
+            reason: bodyParsed.data.reason,
+          },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(updated);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to record cash movement';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/cash-shifts/:id/close',
+    { preHandler: [requireAuth, requirePermission('shifts:own')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = closeCashShiftSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid cash shift close payload',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const existing = await repos.getCashShiftById(idParsed.data);
+        if (!existing) {
+          return reply.code(404).send({ error: 'Cash shift not found' });
+        }
+        if (!hasPermission(actor.role, 'cash:manage') && existing.openedByStaffId !== actor.id) {
+          return reply.code(403).send({
+            error: 'You can only close your own active cash shift.',
+            code: 'PERMISSION_DENIED',
+          });
+        }
+        const closed = await repos.closeCashShift(idParsed.data, bodyParsed.data, {
+          staffId: actor.id,
+          displayName: actor.displayName,
+          email: actor.email,
+          role: actor.role,
+          terminalId: request.sessionInfo?.terminalId ?? null,
+        });
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'cash_shift.closed',
+          targetType: 'cash_shift',
+          targetId: closed.shiftCode,
+          metadata: {
+            expectedClosingCents: closed.expectedClosingCents,
+            actualCashCountCents: closed.actualCashCountCents,
+            varianceCents: closed.varianceCents,
+          },
+          ipAddress: request.ip,
+        });
+        return closed;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to close cash shift';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Management & Reporting Modules: Reports & Sanitized CSV Exports (Zero VAT)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/reports/overview',
+    { preHandler: [requireAuth, requirePermission('reports:view')] },
+    async (request, reply) => {
+      const q = request.query as {
+        granularity?: 'daily' | 'weekly' | 'monthly';
+        dateFrom?: string;
+        dateTo?: string;
+        staffUserId?: string;
+        paymentMethod?: string;
+        terminalId?: string;
+      };
+      try {
+        const parsedStaffId = q.staffUserId ? Number.parseInt(q.staffUserId, 10) : undefined;
+        const parsedTerminalId = q.terminalId ? Number.parseInt(q.terminalId, 10) : undefined;
+        return await repos.getReportsOverview({
+          granularity: q.granularity,
+          dateFrom: q.dateFrom,
+          dateTo: q.dateTo,
+          staffUserId: Number.isFinite(parsedStaffId) ? parsedStaffId : undefined,
+          paymentMethod: q.paymentMethod,
+          terminalId: Number.isFinite(parsedTerminalId) ? parsedTerminalId : undefined,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load reports overview';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/reports/export',
+    { preHandler: [requireAuth, requirePermission('reports:view')] },
+    async (request, reply) => {
+      const q = request.query as {
+        dataset?: string;
+        granularity?: 'daily' | 'weekly' | 'monthly';
+        dateFrom?: string;
+        dateTo?: string;
+        staffUserId?: string;
+        paymentMethod?: string;
+        terminalId?: string;
+      };
+      const datasetParsed = reportCsvDatasetSchema.safeParse(q.dataset ?? 'sales_series');
+      if (!datasetParsed.success) {
+        return reply.code(400).send({ error: 'Invalid report CSV dataset requested.' });
+      }
+      try {
+        const parsedStaffId = q.staffUserId ? Number.parseInt(q.staffUserId, 10) : undefined;
+        const parsedTerminalId = q.terminalId ? Number.parseInt(q.terminalId, 10) : undefined;
+        const [overview, shifts] = await Promise.all([
+          repos.getReportsOverview({
+            granularity: q.granularity,
+            dateFrom: q.dateFrom,
+            dateTo: q.dateTo,
+            staffUserId: Number.isFinite(parsedStaffId) ? parsedStaffId : undefined,
+            paymentMethod: q.paymentMethod,
+            terminalId: Number.isFinite(parsedTerminalId) ? parsedTerminalId : undefined,
+          }),
+          datasetParsed.data === 'cash_shifts'
+            ? repos.listCashShifts({
+                terminalId: Number.isFinite(parsedTerminalId) ? parsedTerminalId : undefined,
+                staffUserId: Number.isFinite(parsedStaffId) ? parsedStaffId : undefined,
+                limit: 200,
+              })
+            : Promise.resolve([]),
+        ]);
+
+        const { filename, csv } = exportReportDatasetToCsv(datasetParsed.data, overview, shifts);
+        return reply
+          .header('Content-Type', 'text/csv; charset=utf-8')
+          .header('Content-Disposition', `attachment; filename="${filename}"`)
+          .header('X-Content-Type-Options', 'nosniff')
+          .send(csv);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to export report CSV';
         return reply.code(500).send({ error: message });
       }
     }

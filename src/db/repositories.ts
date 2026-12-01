@@ -1,12 +1,10 @@
-import { and, desc, eq, gt, isNull, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   activityLogs,
   passwordResetTokens,
   products,
   productVariations,
-  saleItems,
-  sales,
   shops,
   staffSessions,
   staffUsers,
@@ -55,6 +53,19 @@ export {
   syncProductUpdate,
   syncShopUpdate,
 } from './sync-repositories.ts';
+export {
+  attachRefundSummariesToSales,
+  createSaleRefund,
+  listRefunds,
+  openCashShift,
+  getCashShiftById,
+  listCashShifts,
+  recordCashShiftMovement,
+  closeCashShift,
+  getReportsOverview,
+  getEnrichedDashboardSummary,
+} from './management-repositories.ts';
+import { getEnrichedDashboardSummary } from './management-repositories.ts';
 import type {
   ActivityLogRecord,
   DashboardSummary,
@@ -248,36 +259,46 @@ export async function createFirstOwner(params: {
 }): Promise<StaffMember | null> {
   try {
     const shop = await ensureShopBootstrap();
-    if (params.shopName && params.shopName.trim().length > 0) {
-      await db
-        .update(shops)
-        .set({ name: params.shopName.trim(), updatedAt: new Date() })
-        .where(eq(shops.id, shop.id));
-    }
+    return await db.transaction(async (tx) => {
+      // Serialize first-owner claim across concurrent requests via PostgreSQL advisory transaction lock
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(92837461)`);
 
-    const existingOwner = await hasActiveOwner();
-    if (existingOwner) {
-      return null;
-    }
+      const existingOwners = await tx
+        .select({ id: staffUsers.id })
+        .from(staffUsers)
+        .where(and(eq(staffUsers.role, 'owner'), eq(staffUsers.isActive, true)))
+        .limit(1);
 
-    const normalizedEmail = params.email.trim().toLowerCase();
-    const inserted = await db
-      .insert(staffUsers)
-      .values({
-        uid: params.uid,
-        shopId: shop.id,
-        email: normalizedEmail,
-        displayName: params.displayName.trim(),
-        role: 'owner',
-        preferredLocale: params.preferredLocale,
-        passwordHash: params.passwordHash,
-        mustChangePassword: false,
-        isActive: true,
-        lastLoginAt: new Date(),
-      })
-      .returning();
+      if (existingOwners.length > 0) {
+        return null;
+      }
 
-    return mapStaff(inserted[0]);
+      if (params.shopName && params.shopName.trim().length > 0) {
+        await tx
+          .update(shops)
+          .set({ name: params.shopName.trim(), updatedAt: new Date() })
+          .where(eq(shops.id, shop.id));
+      }
+
+      const normalizedEmail = params.email.trim().toLowerCase();
+      const inserted = await tx
+        .insert(staffUsers)
+        .values({
+          uid: params.uid,
+          shopId: shop.id,
+          email: normalizedEmail,
+          displayName: params.displayName.trim(),
+          role: 'owner',
+          preferredLocale: params.preferredLocale,
+          passwordHash: params.passwordHash,
+          mustChangePassword: false,
+          isActive: true,
+          lastLoginAt: new Date(),
+        })
+        .returning();
+
+      return mapStaff(inserted[0]);
+    });
   } catch (error) {
     console.error('Failed to create first owner:', error);
     throw new Error('Unable to complete owner setup.', { cause: error });
@@ -344,69 +365,81 @@ export async function syncAuthenticatedStaff(params: {
   uid: string;
   email: string;
   displayName: string;
-}): Promise<StaffMember> {
+}): Promise<StaffMember | null> {
   try {
     const shop = await ensureShopBootstrap();
     const normalizedEmail = params.email.trim().toLowerCase();
 
-    const byUid = await db
-      .select()
-      .from(staffUsers)
-      .where(eq(staffUsers.uid, params.uid))
-      .limit(1);
+    return await db.transaction(async (tx) => {
+      const byUid = await tx
+        .select()
+        .from(staffUsers)
+        .where(eq(staffUsers.uid, params.uid))
+        .limit(1);
 
-    if (byUid[0]) {
-      const updated = await db
-        .update(staffUsers)
-        .set({
-          email: normalizedEmail,
-          displayName: params.displayName || byUid[0].displayName,
-          lastLoginAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(staffUsers.id, byUid[0].id))
-        .returning();
-      return mapStaff(updated[0]);
-    }
+      if (byUid[0]) {
+        const updated = await tx
+          .update(staffUsers)
+          .set({
+            email: normalizedEmail,
+            displayName: params.displayName || byUid[0].displayName,
+            lastLoginAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(staffUsers.id, byUid[0].id))
+          .returning();
+        return mapStaff(updated[0]);
+      }
 
-    const byEmail = await db
-      .select()
-      .from(staffUsers)
-      .where(eq(staffUsers.email, normalizedEmail))
-      .limit(1);
+      const byEmail = await tx
+        .select()
+        .from(staffUsers)
+        .where(eq(staffUsers.email, normalizedEmail))
+        .limit(1);
 
-    if (byEmail[0]) {
-      const linked = await db
-        .update(staffUsers)
-        .set({
+      if (byEmail[0]) {
+        const linked = await tx
+          .update(staffUsers)
+          .set({
+            uid: params.uid,
+            displayName: params.displayName || byEmail[0].displayName,
+            lastLoginAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(staffUsers.id, byEmail[0].id))
+          .returning();
+        return mapStaff(linked[0]);
+      }
+
+      // Only allow initial first-owner bootstrap if no active owner exists yet.
+      // Once an owner exists, external Google accounts MUST be pre-provisioned by the Owner.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(92837461)`);
+      const existingOwners = await tx
+        .select({ id: staffUsers.id })
+        .from(staffUsers)
+        .where(and(eq(staffUsers.role, 'owner'), eq(staffUsers.isActive, true)))
+        .limit(1);
+
+      if (existingOwners.length > 0) {
+        return null;
+      }
+
+      const inserted = await tx
+        .insert(staffUsers)
+        .values({
           uid: params.uid,
-          displayName: params.displayName || byEmail[0].displayName,
+          shopId: shop.id,
+          email: normalizedEmail,
+          displayName: params.displayName || normalizedEmail.split('@')[0] || 'Owner',
+          role: 'owner',
+          preferredLocale: shop.defaultLocale,
+          isActive: true,
           lastLoginAt: new Date(),
-          updatedAt: new Date(),
         })
-        .where(eq(staffUsers.id, byEmail[0].id))
         .returning();
-      return mapStaff(linked[0]);
-    }
 
-    const existingOwner = await hasActiveOwner();
-    const assignedRole: StaffRole = existingOwner ? 'cashier' : 'owner';
-
-    const inserted = await db
-      .insert(staffUsers)
-      .values({
-        uid: params.uid,
-        shopId: shop.id,
-        email: normalizedEmail,
-        displayName: params.displayName || normalizedEmail.split('@')[0] || 'Staff',
-        role: assignedRole,
-        preferredLocale: shop.defaultLocale,
-        isActive: true,
-        lastLoginAt: new Date(),
-      })
-      .returning();
-
-    return mapStaff(inserted[0]);
+      return mapStaff(inserted[0]);
+    });
   } catch (error) {
     console.error('Failed to sync authenticated staff user:', error);
     throw new Error('Unable to synchronize staff profile.', { cause: error });
@@ -561,6 +594,28 @@ export async function revokeAllStaffSessions(staffUserId: number): Promise<void>
   }
 }
 
+export async function revokeOtherStaffSessions(
+  staffUserId: number,
+  keepTokenHash?: string
+): Promise<void> {
+  try {
+    const conditions = [
+      eq(staffSessions.staffUserId, staffUserId),
+      isNull(staffSessions.revokedAt),
+    ];
+    if (keepTokenHash) {
+      conditions.push(ne(staffSessions.tokenHash, keepTokenHash));
+    }
+    await db
+      .update(staffSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(...conditions));
+  } catch (error) {
+    console.error('Failed to revoke other staff sessions:', error);
+    throw new Error('Unable to revoke other staff sessions.', { cause: error });
+  }
+}
+
 export async function setStaffActiveState(
   staffId: number,
   isActive: boolean
@@ -650,38 +705,52 @@ export async function consumePasswordResetToken(
 ): Promise<StaffMember | null> {
   try {
     const now = new Date();
-    const rows = await db
-      .select({
-        token: passwordResetTokens,
-        staff: staffUsers,
-      })
-      .from(passwordResetTokens)
-      .innerJoin(staffUsers, eq(passwordResetTokens.staffUserId, staffUsers.id))
-      .where(
-        and(
-          eq(passwordResetTokens.tokenHash, tokenHash),
-          isNull(passwordResetTokens.usedAt),
-          gt(passwordResetTokens.expiresAt, now)
+    return await db.transaction(async (tx) => {
+      // Atomic conditional UPDATE prevents concurrent double-consumption of the same single-use token
+      const consumed = await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: now })
+        .where(
+          and(
+            eq(passwordResetTokens.tokenHash, tokenHash),
+            isNull(passwordResetTokens.usedAt),
+            gt(passwordResetTokens.expiresAt, now)
+          )
         )
-      )
-      .limit(1);
+        .returning();
 
-    if (!rows[0] || !rows[0].staff.isActive) {
-      return null;
-    }
+      const token = consumed[0];
+      if (!token) {
+        return null;
+      }
 
-    const { token, staff } = rows[0];
+      const [staff] = await tx
+        .select()
+        .from(staffUsers)
+        .where(eq(staffUsers.id, token.staffUserId))
+        .limit(1);
 
-    await db
-      .update(passwordResetTokens)
-      .set({ usedAt: now })
-      .where(eq(passwordResetTokens.id, token.id));
+      if (!staff || !staff.isActive) {
+        return null;
+      }
 
-    await updateStaffPassword(staff.id, newPasswordHash, false);
-    await revokeAllStaffSessions(staff.id);
+      const [updatedStaff] = await tx
+        .update(staffUsers)
+        .set({
+          passwordHash: newPasswordHash,
+          mustChangePassword: false,
+          updatedAt: now,
+        })
+        .where(eq(staffUsers.id, staff.id))
+        .returning();
 
-    const refreshed = await findStaffById(staff.id);
-    return refreshed;
+      await tx
+        .update(staffSessions)
+        .set({ revokedAt: now })
+        .where(and(eq(staffSessions.staffUserId, staff.id), isNull(staffSessions.revokedAt)));
+
+      return updatedStaff ? mapStaff(updatedStaff) : null;
+    });
   } catch (error) {
     console.error('Failed to consume password reset token:', error);
     throw new Error('Unable to reset password.', { cause: error });
@@ -1066,76 +1135,7 @@ export async function deleteProduct(productId: number): Promise<boolean> {
 
 export async function getDashboardSummary(): Promise<DashboardSummary> {
   try {
-    const shop = await ensureShopBootstrap();
-
-    const [salesAgg, activeProductsAgg, lowStockAgg, terminalsAgg, staffAgg, topSoldRows] =
-      await Promise.all([
-        db
-          .select({
-            totalCents: sql<number>`coalesce(sum(${sales.totalCents}), 0)::int`,
-            salesCount: sql<number>`count(*)::int`,
-          })
-          .from(sales)
-          .where(and(eq(sales.shopId, shop.id), eq(sales.status, 'completed'))),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(products)
-          .where(and(eq(products.shopId, shop.id), eq(products.isActive, true))),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(products)
-          .where(
-            and(
-              eq(products.shopId, shop.id),
-              eq(products.isActive, true),
-              lte(products.stockQuantity, products.lowStockThreshold)
-            )
-          ),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(terminals)
-          .where(and(eq(terminals.shopId, shop.id), eq(terminals.status, 'active'))),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(staffUsers)
-          .where(eq(staffUsers.isActive, true)),
-        db
-          .select({
-            productId: saleItems.productId,
-            name: saleItems.productNameSnapshot,
-            sku: saleItems.skuSnapshot,
-            unitsSold: sql<number>`coalesce(sum(${saleItems.quantity}), 0)::int`,
-            revenueCents: sql<number>`coalesce(sum(${saleItems.lineTotalCents}), 0)::int`,
-          })
-          .from(saleItems)
-          .innerJoin(sales, eq(saleItems.saleId, sales.id))
-          .where(and(eq(sales.shopId, shop.id), eq(sales.status, 'completed')))
-          .groupBy(saleItems.productId, saleItems.productNameSnapshot, saleItems.skuSnapshot)
-          .orderBy(desc(sql`sum(${saleItems.quantity})`))
-          .limit(5),
-      ]);
-
-    const monthlyRows = await db
-      .select({
-        monthKey: sql<string>`to_char(${sales.occurredAt}, 'YYYY-MM')`,
-        totalCents: sql<number>`coalesce(sum(${sales.totalCents}), 0)::int`,
-        salesCount: sql<number>`count(*)::int`,
-      })
-      .from(sales)
-      .where(and(eq(sales.shopId, shop.id), eq(sales.status, 'completed')))
-      .groupBy(sql`to_char(${sales.occurredAt}, 'YYYY-MM')`)
-      .orderBy(sql`to_char(${sales.occurredAt}, 'YYYY-MM')`);
-
-    return {
-      totalSalesCents: salesAgg[0]?.totalCents ?? 0,
-      salesCount: salesAgg[0]?.salesCount ?? 0,
-      activeProductsCount: activeProductsAgg[0]?.count ?? 0,
-      lowStockCount: lowStockAgg[0]?.count ?? 0,
-      activeTerminalsCount: terminalsAgg[0]?.count ?? 0,
-      activeStaffCount: staffAgg[0]?.count ?? 0,
-      monthlySeries: monthlyRows,
-      topProducts: topSoldRows,
-    };
+    return await getEnrichedDashboardSummary();
   } catch (error) {
     console.error('Failed to aggregate dashboard summary:', error);
     throw new Error('Unable to load dashboard summary.', { cause: error });

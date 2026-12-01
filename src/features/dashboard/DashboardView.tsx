@@ -1,17 +1,18 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  BarChart3,
   Euro,
-  Monitor,
   Package,
   Plus,
   Receipt,
   ScanBarcode,
+  Wallet,
 } from 'lucide-react';
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import type { DashboardSummary, ProductRecord } from '../../shared/types.ts';
-import { formatEurCents } from '../../shared/format.ts';
+import { formatDateTime, formatEurCents } from '../../shared/format.ts';
 import { DEV_FIXTURE_DASHBOARD, DEV_FIXTURE_PRODUCTS } from '../../lib/fixtures/devFixtures.ts';
 import { KpiCard } from '../../components/ui/KpiCard.tsx';
 import { Card } from '../../components/ui/Card.tsx';
@@ -46,22 +47,35 @@ export function DashboardView({
   const { locale, t } = useI18n();
   const [forceEmpty, setForceEmpty] = useState(false);
 
-  const hasLiveData = Boolean(
-    summary && (summary.salesCount > 0 || summary.activeProductsCount > 0)
-  ) || products.length > 0;
+  const hasLiveData =
+    Boolean(summary && (summary.salesCount > 0 || summary.activeProductsCount > 0)) ||
+    products.length > 0;
 
   const usingFixtures = !hasLiveData && !forceEmpty;
 
   const effectiveSummary: DashboardSummary | null = forceEmpty
     ? {
         totalSalesCents: 0,
+        totalRefundsCents: 0,
+        netSalesCents: 0,
         salesCount: 0,
+        refundsCount: 0,
+        averageTicketCents: 0,
+        cashSalesCents: 0,
+        cardSalesCents: 0,
         activeProductsCount: 0,
         lowStockCount: 0,
+        outOfStockCount: 0,
+        inventoryCostValueCents: 0,
+        inventoryRetailValueCents: 0,
         activeTerminalsCount: 1,
         activeStaffCount: 1,
+        openShiftsCount: 0,
+        openShiftExpectedCashCents: 0,
         monthlySeries: [],
         topProducts: [],
+        categoryBreakdown: [],
+        recentSales: [],
       }
     : hasLiveData
       ? summary
@@ -73,17 +87,51 @@ export function DashboardView({
       ? products
       : DEV_FIXTURE_PRODUCTS;
 
+  const netSalesCents =
+    effectiveSummary?.netSalesCents ?? effectiveSummary?.totalSalesCents ?? 0;
+  const salesCount = effectiveSummary?.salesCount ?? 0;
+  const avgTicketCents =
+    effectiveSummary?.averageTicketCents ??
+    (salesCount > 0 ? Math.round((effectiveSummary?.totalSalesCents ?? 0) / salesCount) : 0);
+
   const activeProductsCount =
     effectiveSummary?.activeProductsCount ??
     effectiveProducts.filter((p) => p.isActive).length;
   const lowStockCount =
     effectiveSummary?.lowStockCount ??
     effectiveProducts.filter((p) => p.isActive && p.stockQuantity <= p.lowStockThreshold).length;
-  const totalSalesCents = effectiveSummary?.totalSalesCents ?? 0;
-  const salesCount = effectiveSummary?.salesCount ?? 0;
+  const outOfStockCount =
+    effectiveSummary?.outOfStockCount ??
+    effectiveProducts.filter((p) => p.isActive && p.stockQuantity === 0).length;
+
+  const inventoryRetailCents =
+    effectiveSummary?.inventoryRetailValueCents ??
+    effectiveProducts.reduce((sum, p) => sum + p.unitPriceCents * p.stockQuantity, 0);
+  const inventoryCostCents =
+    effectiveSummary?.inventoryCostValueCents ??
+    effectiveProducts.reduce((sum, p) => sum + (p.purchasePriceCents ?? 0) * p.stockQuantity, 0);
+
+  const openShiftsCount = effectiveSummary?.openShiftsCount ?? 0;
+  const openShiftExpectedCashCents = effectiveSummary?.openShiftExpectedCashCents ?? 0;
   const activeTerminalsCount = effectiveSummary?.activeTerminalsCount ?? 1;
 
-  const recentProducts = effectiveProducts.slice(0, 6);
+  const cashSalesCents = effectiveSummary?.cashSalesCents ?? 0;
+  const cardSalesCents = effectiveSummary?.cardSalesCents ?? 0;
+  const totalCollectedCents = cashSalesCents + cardSalesCents;
+  const cashSharePct =
+    totalCollectedCents > 0 ? Math.round((cashSalesCents / totalCollectedCents) * 100) : 0;
+  const cardSharePct = totalCollectedCents > 0 ? 100 - cashSharePct : 0;
+
+  const watchlistProducts = useMemo(() => {
+    return [...effectiveProducts]
+      .sort((a, b) => {
+        const aLow = a.stockQuantity <= a.lowStockThreshold ? 0 : 1;
+        const bLow = b.stockQuantity <= b.lowStockThreshold ? 0 : 1;
+        if (aLow !== bLow) return aLow - bLow;
+        return a.stockQuantity - b.stockQuantity;
+      })
+      .slice(0, 6);
+  }, [effectiveProducts]);
 
   const productColumns: Array<DataTableColumn<ProductRecord>> = [
     {
@@ -167,6 +215,14 @@ export function DashboardView({
           <Button
             variant="secondary"
             size="md"
+            onClick={() => onNavigate('reports')}
+            icon={<BarChart3 className="w-4 h-4" />}
+          >
+            {t.dashboard.openReports}
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
             onClick={() => onNavigate('pos')}
             icon={<ScanBarcode className="w-4 h-4" />}
           >
@@ -225,37 +281,42 @@ export function DashboardView({
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <KpiCard
             label={t.dashboard.kpiTotalSales}
-            value={formatEurCents(totalSalesCents, locale)}
-            meta={`${salesCount} ${t.dashboard.kpiOrdersCount.toLowerCase()}${
+            value={formatEurCents(netSalesCents, locale)}
+            meta={`${salesCount} ${t.dashboard.kpiOrdersCount.toLowerCase()} · ${t.dashboard.kpiAvgTicket}: ${formatEurCents(avgTicketCents, locale)}${
               usingFixtures ? ` · ${t.common.devDataLabel}` : ''
             }`}
             icon={<Euro className="w-5 h-5" />}
             tone="brand"
           />
           <KpiCard
-            label={t.dashboard.kpiActiveProducts}
-            value={String(activeProductsCount)}
-            meta={`${effectiveProducts.length} SKUs`}
+            label={t.dashboard.kpiInventoryValue}
+            value={formatEurCents(inventoryRetailCents, locale)}
+            meta={`${t.dashboard.kpiCostBasis}: ${formatEurCents(inventoryCostCents, locale)} · ${activeProductsCount} SKUs`}
             icon={<Package className="w-5 h-5" />}
             tone="highlight"
           />
           <KpiCard
             label={t.dashboard.kpiLowStock}
             value={String(lowStockCount)}
+            meta={`${outOfStockCount} ${t.dashboard.kpiOutOfStock}`}
             icon={<AlertTriangle className="w-5 h-5" />}
             tone="warn"
           />
           <KpiCard
-            label={t.dashboard.kpiTerminals}
-            value={String(activeTerminalsCount)}
-            meta="TERM-01"
-            icon={<Monitor className="w-5 h-5" />}
+            label={t.dashboard.kpiCashShift}
+            value={
+              openShiftsCount > 0
+                ? formatEurCents(openShiftExpectedCashCents, locale)
+                : t.dashboard.kpiNoOpenShift
+            }
+            meta={`${openShiftsCount} ${t.dashboard.kpiOpenShifts} · ${activeTerminalsCount} ${t.dashboard.kpiTerminals.toLowerCase()}`}
+            icon={<Wallet className="w-5 h-5" />}
             tone="neutral"
           />
         </div>
       )}
 
-      {/* 8 / 4 Analytics & Top Products Split */}
+      {/* 8 / 4 Analytics & Cash vs Card + Category Mix Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-8 flex flex-col min-w-0">
           <Card
@@ -264,6 +325,16 @@ export function DashboardView({
               usingFixtures
                 ? `${t.dashboard.salesTrendSubtitle} · ${t.common.devDataLabel}`
                 : t.dashboard.salesTrendSubtitle
+            }
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onNavigate('reports')}
+                icon={<ArrowRight className="w-4 h-4" />}
+              >
+                {t.dashboard.openReports}
+              </Button>
             }
             className="flex-1"
           >
@@ -277,6 +348,82 @@ export function DashboardView({
         </div>
 
         <div className="lg:col-span-4 flex flex-col min-w-0">
+          <Card
+            title={t.dashboard.paymentMixTitle}
+            subtitle={usingFixtures ? t.common.devDataLabel : undefined}
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onNavigate('cash')}
+                icon={<ArrowRight className="w-4 h-4" />}
+              >
+                {t.dashboard.openCash}
+              </Button>
+            }
+            className="flex-1"
+          >
+            <div className="space-y-5">
+              {/* Cash vs Card Bar */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-ink">{t.dashboard.cashShareLabel}</span>
+                  <span className="font-mono rf-tabular font-semibold text-ink">
+                    {formatEurCents(cashSalesCents, locale)} ({cashSharePct}%)
+                  </span>
+                </div>
+                <div className="h-3 rounded-full bg-surface-subtle border border-line overflow-hidden flex">
+                  <div
+                    className="h-full bg-brand transition-all duration-300"
+                    style={{ width: `${cashSharePct}%` }}
+                  />
+                  <div
+                    className="h-full bg-[#2a363d] transition-all duration-300"
+                    style={{ width: `${cardSharePct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-ink">{t.dashboard.cardShareLabel}</span>
+                  <span className="font-mono rf-tabular font-semibold text-ink">
+                    {formatEurCents(cardSalesCents, locale)} ({cardSharePct}%)
+                  </span>
+                </div>
+              </div>
+
+              {/* Category Performance Bars */}
+              <div className="pt-3 border-t border-line space-y-2.5">
+                <p className="text-xs font-semibold text-ink uppercase tracking-wide">
+                  {t.dashboard.topCategoriesLabel}
+                </p>
+                {(effectiveSummary?.categoryBreakdown ?? []).length === 0 ? (
+                  <p className="text-xs text-ink-muted">{t.dashboard.topProductsEmptyTitle}</p>
+                ) : (
+                  (effectiveSummary?.categoryBreakdown ?? []).slice(0, 4).map((cat) => (
+                    <div key={cat.category} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-ink truncate">{cat.category}</span>
+                        <span className="font-mono rf-tabular text-ink-muted">
+                          {formatEurCents(cat.revenueCents, locale)} · {cat.sharePct}%
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-surface-subtle overflow-hidden">
+                        <div
+                          className="h-full bg-brand/85 rounded-full"
+                          style={{ width: `${Math.max(4, cat.sharePct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+
+      {/* Top Products & Recent Transactions Split */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div className="lg:col-span-5 flex flex-col min-w-0">
           <Card
             title={t.dashboard.topProductsTitle}
             subtitle={usingFixtures ? t.common.devDataLabel : undefined}
@@ -310,9 +457,81 @@ export function DashboardView({
             )}
           </Card>
         </div>
+
+        <div className="lg:col-span-7 flex flex-col min-w-0">
+          <Card
+            title={t.dashboard.recentSalesTitle}
+            subtitle={usingFixtures ? t.common.devDataLabel : undefined}
+            action={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onNavigate('sales')}
+                icon={<ArrowRight className="w-4 h-4" />}
+              >
+                {t.dashboard.openSales}
+              </Button>
+            }
+            className="flex-1"
+          >
+            {effectiveSummary?.recentSales && effectiveSummary.recentSales.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-line text-ink-muted">
+                      <th className="py-2 pr-3 font-semibold">{t.sales.colTicket}</th>
+                      <th className="py-2 pr-3 font-semibold">{t.sales.colCashier}</th>
+                      <th className="py-2 pr-3 font-semibold">{t.sales.colMethod}</th>
+                      <th className="py-2 pr-3 font-semibold text-right">{t.sales.colTotal}</th>
+                      <th className="py-2 font-semibold text-right">{t.sales.colDate}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {effectiveSummary.recentSales.slice(0, 6).map((sale) => (
+                      <tr key={sale.id} className="hover:bg-surface-subtle/60">
+                        <td className="py-2.5 pr-3 font-mono font-semibold text-ink whitespace-nowrap">
+                          {sale.saleNumber}
+                        </td>
+                        <td className="py-2.5 pr-3 text-ink whitespace-nowrap">
+                          {sale.cashierName}
+                        </td>
+                        <td className="py-2.5 pr-3 text-ink-muted whitespace-nowrap">
+                          {sale.paymentMethod === 'split'
+                            ? t.sales.methodSplit
+                            : sale.paymentMethod === 'external_card_terminal'
+                              ? t.sales.methodCard
+                              : t.sales.methodCash}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono rf-tabular whitespace-nowrap">
+                          <span className="font-semibold text-ink">
+                            {formatEurCents(Math.max(0, sale.totalCents - sale.refundedCents), locale)}
+                          </span>
+                          {sale.refundedCents > 0 ? (
+                            <span className="ml-1.5 text-[11px] text-status-danger">
+                              ({t.dashboard.refundedTag})
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="py-2.5 text-right font-mono rf-tabular text-ink-muted whitespace-nowrap">
+                          {formatDateTime(sale.occurredAt, locale)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState
+                icon={<Receipt className="w-5 h-5" />}
+                title={t.dashboard.recentSalesEmptyTitle}
+                description={t.dashboard.recentSalesEmptyBody}
+              />
+            )}
+          </Card>
+        </div>
       </div>
 
-      {/* Recent Catalog Items Table */}
+      {/* Inventory Watchlist Table */}
       <Card
         title={t.dashboard.catalogSnapshotTitle}
         subtitle={usingFixtures ? t.common.devDataLabel : undefined}
@@ -328,7 +547,7 @@ export function DashboardView({
         }
       >
         <DataTable
-          rows={recentProducts}
+          rows={watchlistProducts}
           columns={productColumns}
           rowKey={(row) => row.id}
           loading={loading}

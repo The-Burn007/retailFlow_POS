@@ -2,8 +2,15 @@ import crypto from 'crypto';
 import type { ApiRepositories } from '../../src/server/routes/api.ts';
 import { DomainConflictError } from '../../src/db/inventory-repositories.ts';
 import { calculateCartTotals, calculatePaymentSettlement } from '../../src/shared/money.ts';
+import {
+  buildReportsOverview,
+  computeCashVarianceCents,
+  computeExpectedClosingCashCents,
+} from '../../src/shared/reporting.ts';
 import type {
   ActivityLogRecord,
+  CashShiftMovementRecord,
+  CashShiftRecord,
   CategoryRecord,
   CsvImportResult,
   DashboardSummary,
@@ -11,6 +18,8 @@ import type {
   PaymentMethod,
   ProductRecord,
   ProductVariationRecord,
+  RefundRecord,
+  ReportGranularity,
   SaleItemRecord,
   SalePaymentRecord,
   SaleRecord,
@@ -18,7 +27,6 @@ import type {
   SessionInfo,
   ShopProfile,
   StaffMember,
-  StaffRole,
   StockCountRecord,
   StockMovementRecord,
   StockValuationSummary,
@@ -198,6 +206,45 @@ export function createInMemoryRepos(): {
   const movementsList: StockMovementRecord[] = [];
   const stockCountsList: StockCountRecord[] = [];
   const logs: ActivityLogRecord[] = [];
+  const refundsList: RefundRecord[] = [];
+  const refundIdempotencyIndex = new Map<string, RefundRecord>();
+  const cashShiftsList: CashShiftRecord[] = [];
+  const terminalShiftLocks = new Map<number, Promise<void>>();
+  const cashShiftLocks = new Map<number, Promise<void>>();
+  let nextRefundId = 1;
+  let nextRefundItemId = 1;
+  let nextShiftId = 1;
+  let nextShiftMovementId = 1;
+
+  async function withTerminalShiftLock<T>(terminalId: number, fn: () => Promise<T>): Promise<T> {
+    const prev = terminalShiftLocks.get(terminalId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    terminalShiftLocks.set(terminalId, prev.then(() => next));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  async function withCashShiftLock<T>(shiftId: number, fn: () => Promise<T>): Promise<T> {
+    const prev = cashShiftLocks.get(shiftId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    cashShiftLocks.set(shiftId, prev.then(() => next));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
 
   // Async per-product mutex mirroring PostgreSQL SELECT ... FOR UPDATE row locking
   const productLocks = new Map<number, Promise<void>>();
@@ -314,18 +361,24 @@ export function createInMemoryRepos(): {
     },
 
     syncAuthenticatedStaff: async (params) => {
-      const existing = staffRows.find((s) => s.uid === params.uid);
-      if (existing) return toPublicStaff(existing);
-      const role: StaffRole = staffRows.some((s) => s.role === 'owner' && s.isActive)
-        ? 'cashier'
-        : 'owner';
+      const normalizedEmail = params.email.trim().toLowerCase();
+      const existingByUid = staffRows.find((s) => s.uid === params.uid);
+      if (existingByUid) return toPublicStaff(existingByUid);
+      const existingByEmail = staffRows.find((s) => s.email === normalizedEmail);
+      if (existingByEmail) {
+        existingByEmail.uid = params.uid;
+        return toPublicStaff(existingByEmail);
+      }
+      if (staffRows.some((s) => s.role === 'owner' && s.isActive)) {
+        return null;
+      }
       const created: StoredStaff = {
         id: nextStaffId++,
         uid: params.uid,
         shopId: shop.id,
-        email: params.email.trim().toLowerCase(),
+        email: normalizedEmail,
         displayName: params.displayName,
-        role,
+        role: 'owner',
         preferredLocale: 'es',
         isActive: true,
         mustChangePassword: false,
@@ -410,6 +463,18 @@ export function createInMemoryRepos(): {
     revokeAllStaffSessions: async (staffUserId) => {
       for (const s of sessions) {
         if (s.staffUserId === staffUserId && !s.revokedAt) {
+          s.revokedAt = new Date();
+        }
+      }
+    },
+
+    revokeOtherStaffSessions: async (staffUserId, keepTokenHash) => {
+      for (const s of sessions) {
+        if (
+          s.staffUserId === staffUserId &&
+          !s.revokedAt &&
+          (!keepTokenHash || s.tokenHash !== keepTokenHash)
+        ) {
           s.revokedAt = new Date();
         }
       }
@@ -1263,17 +1328,7 @@ export function createInMemoryRepos(): {
     },
 
     getDashboardSummary: async (): Promise<DashboardSummary> => {
-      const completed = salesList.filter((s) => s.status === 'completed');
-      return {
-        totalSalesCents: completed.reduce((sum, s) => sum + s.totalCents, 0),
-        salesCount: completed.length,
-        activeProductsCount: productsList.filter((p) => p.isActive).length,
-        lowStockCount: productsList.filter((p) => p.stockQuantity <= p.lowStockThreshold).length,
-        activeTerminalsCount: terminalsList.filter((t) => t.status === 'active').length,
-        activeStaffCount: staffRows.filter((s) => s.isActive).length,
-        monthlySeries: [],
-        topProducts: [],
-      };
+      return repos.getEnrichedDashboardSummary();
     },
 
     // Checkout & Sales Engine
@@ -2327,6 +2382,517 @@ export function createInMemoryRepos(): {
       };
       syncOpsLedger.set(input.operationId, structuredClone(ack));
       return ack;
+    },
+
+    attachRefundSummariesToSales: async (saleList) => {
+      return saleList.map((sale) => {
+        const saleRefunds = refundsList
+          .filter((r) => r.saleId === sale.id)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .map((r) => structuredClone(r));
+        const refundedCents = saleRefunds.reduce((sum, r) => sum + r.amountCents, 0);
+        const netTotalCents = Math.max(0, sale.totalCents - refundedCents);
+        const refundStatus =
+          refundedCents <= 0
+            ? 'none'
+            : refundedCents >= sale.totalCents
+              ? 'refunded'
+              : 'partially_refunded';
+        return {
+          ...sale,
+          refundedCents,
+          netTotalCents,
+          refundStatus,
+          refunds: saleRefunds,
+        };
+      });
+    },
+
+    createSaleRefund: async (saleId, input, actor, authorizer) => {
+      return withSaleLock(saleId, async () => {
+        const sale = salesList.find((s) => s.id === saleId);
+        if (!sale) {
+          throw new DomainConflictError('Sale transaction not found.', 'SALE_NOT_FOUND', 404);
+        }
+        if (sale.status !== 'completed') {
+          throw new DomainConflictError(
+            'Only completed sales can be refunded.',
+            'SALE_NOT_REFUNDABLE',
+            409
+          );
+        }
+
+        const cleanKey = input.idempotencyKey?.trim() || null;
+        if (cleanKey) {
+          const existingByKey = refundIdempotencyIndex.get(cleanKey);
+          if (existingByKey) {
+            if (existingByKey.saleId !== sale.id) {
+              throw new DomainConflictError(
+                'Idempotency key was already used for a different sale.',
+                'REFUND_IDEMPOTENCY_CONFLICT',
+                409
+              );
+            }
+            const [enrichedSale] = await repos.attachRefundSummariesToSales([cloneSale(sale)]);
+            return {
+              refund: structuredClone(existingByKey),
+              sale: enrichedSale,
+              idempotentReplay: true,
+            };
+          }
+        }
+
+        const existingRefunds = refundsList.filter((r) => r.saleId === sale.id);
+        const alreadyRefundedCents = existingRefunds.reduce((sum, r) => sum + r.amountCents, 0);
+        if (alreadyRefundedCents >= sale.totalCents) {
+          throw new DomainConflictError(
+            'This sale has already been fully refunded.',
+            'SALE_ALREADY_FULLY_REFUNDED',
+            409
+          );
+        }
+
+        const refundedQtyBySaleItem = new Map<number, number>();
+        for (const ref of existingRefunds) {
+          for (const ri of ref.items) {
+            refundedQtyBySaleItem.set(
+              ri.saleItemId,
+              (refundedQtyBySaleItem.get(ri.saleItemId) ?? 0) + ri.quantity
+            );
+          }
+        }
+
+        const requestedMap = new Map<number, number>();
+        for (const item of input.items) {
+          requestedMap.set(
+            item.saleItemId,
+            (requestedMap.get(item.saleItemId) ?? 0) + item.quantity
+          );
+        }
+
+        const saleItemsById = new Map(sale.items.map((i) => [i.id, i]));
+        let totalRefundCents = 0;
+        const refundItemsOut: RefundRecord['items'] = [];
+
+        for (const [saleItemId, qty] of requestedMap.entries()) {
+          const saleItem = saleItemsById.get(saleItemId);
+          if (!saleItem) {
+            throw new DomainConflictError(
+              `Sale line item #${saleItemId} does not belong to this transaction.`,
+              'INVALID_SALE_ITEM',
+              400
+            );
+          }
+          const remaining = saleItem.quantity - (refundedQtyBySaleItem.get(saleItemId) ?? 0);
+          if (qty <= 0 || qty > remaining) {
+            throw new DomainConflictError(
+              `Cannot refund ${qty} units of "${saleItem.productNameSnapshot}"; only ${remaining} refundable unit(s) remain.`,
+              'REFUND_QUANTITY_EXCEEDED',
+              409
+            );
+          }
+          const lineRefundCents = saleItem.unitPriceCents * qty;
+          totalRefundCents += lineRefundCents;
+          refundItemsOut.push({
+            id: nextRefundItemId++,
+            refundId: nextRefundId,
+            saleItemId,
+            productId: saleItem.productId,
+            productNameSnapshot: saleItem.productNameSnapshot,
+            skuSnapshot: saleItem.skuSnapshot,
+            quantity: qty,
+            unitPriceCents: saleItem.unitPriceCents,
+            lineRefundCents,
+            restocked: input.restockItems,
+          });
+        }
+
+        if (totalRefundCents <= 0 || alreadyRefundedCents + totalRefundCents > sale.totalCents) {
+          throw new DomainConflictError(
+            'Refund amount exceeds the remaining refundable total on this transaction.',
+            'REFUND_AMOUNT_EXCEEDED',
+            409
+          );
+        }
+
+        const now = nowIso();
+        const refundId = nextRefundId++;
+        const year = new Date().getUTCFullYear();
+        const refundNumber = `RF-REF-${year}-${String(refundId).padStart(6, '0')}`;
+        const refundType =
+          alreadyRefundedCents + totalRefundCents === sale.totalCents ? 'full' : 'partial';
+
+        const candidateTerminals = Array.from(
+          new Set(
+            [actor.terminalId, sale.terminalId].filter(
+              (tid): tid is number => typeof tid === 'number' && tid > 0
+            )
+          )
+        );
+        const openShift =
+          input.refundMethod === 'cash'
+            ? candidateTerminals
+                .map((tid) => cashShiftsList.find((s) => s.terminalId === tid && s.status === 'open'))
+                .find((s): s is CashShiftRecord => Boolean(s))
+            : undefined;
+
+        const record: RefundRecord = {
+          id: refundId,
+          shopId: shop.id,
+          refundNumber,
+          saleId: sale.id,
+          saleNumberSnapshot: sale.saleNumber,
+          terminalId: actor.terminalId ?? sale.terminalId,
+          terminalCodeSnapshot: sale.terminalCodeSnapshot,
+          cashShiftId: openShift ? openShift.id : null,
+          processedByStaffId: actor.staffId,
+          processedByName: actor.displayName,
+          authorizedByStaffId: authorizer.staffId,
+          authorizedByName: authorizer.displayName,
+          authorizedByRole: authorizer.role,
+          refundType,
+          refundMethod: input.refundMethod,
+          amountCents: totalRefundCents,
+          reason: input.reason.trim(),
+          restockItems: input.restockItems,
+          providerReference: (input.providerReference ?? '').trim(),
+          fiscalMetadata: null,
+          items: refundItemsOut.map((ri) => ({ ...ri, refundId })),
+          createdAt: now,
+        };
+        refundsList.unshift(record);
+        if (cleanKey) {
+          refundIdempotencyIndex.set(cleanKey, record);
+        }
+
+        if (input.restockItems) {
+          for (const ri of record.items) {
+            const prod = productsList.find((p) => p.id === ri.productId);
+            if (prod) {
+              const before = prod.stockQuantity;
+              prod.stockQuantity = before + ri.quantity;
+              prod.version = (prod.version ?? 1) + 1;
+              prod.updatedAt = now;
+              movementsList.unshift({
+                id: nextMovementId++,
+                shopId: shop.id,
+                productId: prod.id,
+                productSku: prod.sku,
+                productName: prod.name,
+                variationId: null,
+                movementType: 'return_restock',
+                quantityDelta: ri.quantity,
+                quantityBefore: before,
+                quantityAfter: prod.stockQuantity,
+                unitCostCentsSnapshot: prod.purchasePriceCents ?? 0,
+                reason: `Refund ${refundNumber}: ${record.reason}`,
+                reference: refundNumber,
+                actorStaffId: actor.staffId,
+                actorEmail: actor.email,
+                createdAt: now,
+              });
+            }
+          }
+        }
+
+        if (openShift) {
+          const mv: CashShiftMovementRecord = {
+            id: nextShiftMovementId++,
+            shopId: shop.id,
+            shiftId: openShift.id,
+            movementType: 'cash_refund',
+            amountCents: totalRefundCents,
+            reason: `Cash refund ${refundNumber} (${sale.saleNumber}): ${record.reason}`,
+            referenceCode: refundNumber,
+            relatedRefundId: record.id,
+            actorStaffId: actor.staffId,
+            actorName: actor.displayName,
+            createdAt: now,
+          };
+          openShift.movements.unshift(mv);
+          openShift.cashRefundsCents += totalRefundCents;
+        }
+
+        const [enrichedSale] = await repos.attachRefundSummariesToSales([cloneSale(sale)]);
+        return { refund: structuredClone(record), sale: enrichedSale, idempotentReplay: false };
+      });
+    },
+
+    listRefunds: async (options = {}) => {
+      let filtered = [...refundsList];
+      if (options.dateFrom) {
+        const fromTs = Date.parse(
+          options.dateFrom.length === 10 ? `${options.dateFrom}T00:00:00.000Z` : options.dateFrom
+        );
+        if (!Number.isNaN(fromTs)) {
+          filtered = filtered.filter((r) => Date.parse(r.createdAt) >= fromTs);
+        }
+      }
+      if (options.dateTo) {
+        const toTs = Date.parse(
+          options.dateTo.length === 10 ? `${options.dateTo}T23:59:59.999Z` : options.dateTo
+        );
+        if (!Number.isNaN(toTs)) {
+          filtered = filtered.filter((r) => Date.parse(r.createdAt) <= toTs);
+        }
+      }
+      if (options.staffUserId) {
+        filtered = filtered.filter((r) => r.processedByStaffId === options.staffUserId);
+      }
+      if (options.refundMethod && options.refundMethod !== 'all') {
+        filtered = filtered.filter((r) => r.refundMethod === options.refundMethod);
+      }
+      return filtered.slice(0, options.limit ?? 200).map((r) => structuredClone(r));
+    },
+
+    openCashShift: async (input, actor) => {
+      const terminal =
+        (input.terminalId ? terminalsList.find((t) => t.id === input.terminalId) : undefined) ??
+        (actor.terminalId ? terminalsList.find((t) => t.id === actor.terminalId) : undefined) ??
+        terminalsList.find((t) => t.status === 'active');
+      if (!terminal) {
+        throw new DomainConflictError('No active terminal found.', 'NO_ACTIVE_TERMINAL', 400);
+      }
+      return withTerminalShiftLock(terminal.id, async () => {
+        const existing = cashShiftsList.find(
+          (s) => s.terminalId === terminal.id && s.status === 'open'
+        );
+        if (existing) {
+          throw new DomainConflictError(
+            `Terminal ${terminal.code} already has an open cash shift (${existing.shiftCode}).`,
+            'SHIFT_ALREADY_OPEN',
+            409
+          );
+        }
+        const id = nextShiftId++;
+        const now = nowIso();
+        const shift: CashShiftRecord = {
+          id,
+          shopId: shop.id,
+          shiftCode: `SHIFT-${now.slice(0, 10).replace(/-/g, '')}-${String(id).padStart(4, '0')}`,
+          terminalId: terminal.id,
+          terminalCodeSnapshot: terminal.code,
+          openedByStaffId: actor.staffId,
+          openedByName: actor.displayName,
+          closedByStaffId: null,
+          closedByName: '',
+          status: 'open',
+          openingBalanceCents: input.openingBalanceCents,
+          cashSalesCents: 0,
+          cashDepositsCents: 0,
+          cashWithdrawalsCents: 0,
+          cashRefundsCents: 0,
+          expectedClosingCents: input.openingBalanceCents,
+          actualCashCountCents: null,
+          varianceCents: null,
+          openingNotes: (input.openingNotes ?? '').trim(),
+          closingNotes: '',
+          openedAt: now,
+          closedAt: null,
+          movements: [],
+        };
+        cashShiftsList.unshift(shift);
+        return structuredClone(shift);
+      });
+    },
+
+    getCashShiftById: async (shiftId) => {
+      const shift = cashShiftsList.find((s) => s.id === shiftId);
+      if (!shift) return null;
+      const copy = structuredClone(shift);
+      if (copy.status === 'open') {
+        const openedTs = Date.parse(copy.openedAt);
+        const nowTs = Date.now() + 1000;
+        const cashSalesCents = salesList
+          .filter(
+            (s) =>
+              s.status === 'completed' &&
+              s.terminalId === copy.terminalId &&
+              Date.parse(s.completedAt ?? s.occurredAt) >= openedTs &&
+              Date.parse(s.completedAt ?? s.occurredAt) <= nowTs
+          )
+          .reduce(
+            (sum, s) =>
+              sum +
+              s.payments
+                .filter((p) => p.method === 'cash' && p.status === 'approved')
+                .reduce((pSum, p) => pSum + p.amountCents, 0),
+            0
+          );
+        copy.cashSalesCents = cashSalesCents;
+        copy.cashDepositsCents = copy.movements
+          .filter((m) => m.movementType === 'deposit')
+          .reduce((sum, m) => sum + m.amountCents, 0);
+        copy.cashWithdrawalsCents = copy.movements
+          .filter((m) => m.movementType === 'withdrawal')
+          .reduce((sum, m) => sum + m.amountCents, 0);
+        copy.cashRefundsCents = copy.movements
+          .filter((m) => m.movementType === 'cash_refund')
+          .reduce((sum, m) => sum + m.amountCents, 0);
+        copy.expectedClosingCents = computeExpectedClosingCashCents(copy);
+      }
+      return copy;
+    },
+
+    listCashShifts: async (options = {}) => {
+      let filtered = [...cashShiftsList];
+      if (options.status && options.status !== 'all') {
+        filtered = filtered.filter((s) => s.status === options.status);
+      }
+      if (options.terminalId) {
+        filtered = filtered.filter((s) => s.terminalId === options.terminalId);
+      }
+      if (options.staffUserId) {
+        filtered = filtered.filter((s) => s.openedByStaffId === options.staffUserId);
+      }
+      const hydrated: CashShiftRecord[] = [];
+      for (const s of filtered.slice(0, options.limit ?? 100)) {
+        const h = await repos.getCashShiftById(s.id);
+        if (h) hydrated.push(h);
+      }
+      return hydrated;
+    },
+
+    recordCashShiftMovement: async (shiftId, input, actor) => {
+      return withCashShiftLock(shiftId, async () => {
+        const shift = cashShiftsList.find((s) => s.id === shiftId);
+        if (!shift) {
+          throw new DomainConflictError('Cash shift not found.', 'SHIFT_NOT_FOUND', 404);
+        }
+        if (shift.status !== 'open') {
+          throw new DomainConflictError(
+            'Cannot record cash movements on a closed shift.',
+            'SHIFT_CLOSED',
+            409
+          );
+        }
+        shift.movements.unshift({
+          id: nextShiftMovementId++,
+          shopId: shop.id,
+          shiftId: shift.id,
+          movementType: input.movementType,
+          amountCents: input.amountCents,
+          reason: input.reason.trim(),
+          referenceCode: (input.referenceCode ?? '').trim(),
+          relatedRefundId: null,
+          actorStaffId: actor.staffId,
+          actorName: actor.displayName,
+          createdAt: nowIso(),
+        });
+        return (await repos.getCashShiftById(shift.id))!;
+      });
+    },
+
+    closeCashShift: async (shiftId, input, actor) => {
+      return withCashShiftLock(shiftId, async () => {
+        const shift = cashShiftsList.find((s) => s.id === shiftId);
+        if (!shift) {
+          throw new DomainConflictError('Cash shift not found.', 'SHIFT_NOT_FOUND', 404);
+        }
+        if (shift.status !== 'open') {
+          throw new DomainConflictError(
+            'Cash shift is already closed.',
+            'SHIFT_ALREADY_CLOSED',
+            409
+          );
+        }
+        const live = (await repos.getCashShiftById(shift.id))!;
+        const closedAt = nowIso();
+        shift.status = 'closed';
+        shift.closedByStaffId = actor.staffId;
+        shift.closedByName = actor.displayName;
+        shift.cashSalesCents = live.cashSalesCents;
+        shift.cashDepositsCents = live.cashDepositsCents;
+        shift.cashWithdrawalsCents = live.cashWithdrawalsCents;
+        shift.cashRefundsCents = live.cashRefundsCents;
+        shift.expectedClosingCents = live.expectedClosingCents;
+        shift.actualCashCountCents = input.actualCashCountCents;
+        shift.varianceCents = computeCashVarianceCents(
+          input.actualCashCountCents,
+          live.expectedClosingCents
+        );
+        shift.closingNotes = (input.closingNotes ?? '').trim();
+        shift.closedAt = closedAt;
+        return structuredClone(shift);
+      });
+    },
+
+    getReportsOverview: async (filters = {}) => {
+      const granularity: ReportGranularity =
+        filters.granularity === 'weekly' || filters.granularity === 'monthly'
+          ? filters.granularity
+          : 'daily';
+      return buildReportsOverview({
+        sales: salesList.map(cloneSale),
+        refunds: refundsList.map((r) => structuredClone(r)),
+        products: productsList.map((p) => ({ ...p })),
+        filters: {
+          granularity,
+          dateFrom: filters.dateFrom?.trim() || null,
+          dateTo: filters.dateTo?.trim() || null,
+          staffUserId: filters.staffUserId ?? null,
+          paymentMethod: filters.paymentMethod?.trim() || null,
+          terminalId: filters.terminalId ?? null,
+        },
+      });
+    },
+
+    getEnrichedDashboardSummary: async (): Promise<DashboardSummary> => {
+      const overview = await repos.getReportsOverview({ granularity: 'monthly' });
+      const openShifts = await repos.listCashShifts({ status: 'open' });
+      const recentSales = await repos.attachRefundSummariesToSales(
+        salesList.slice(0, 6).map(cloneSale)
+      );
+      return {
+        totalSalesCents: overview.kpis.grossSalesCents,
+        totalRefundsCents: overview.kpis.totalRefundsCents,
+        netSalesCents: overview.kpis.netSalesCents,
+        salesCount: overview.kpis.salesCount,
+        refundsCount: overview.kpis.refundsCount,
+        averageTicketCents: overview.kpis.averageTransactionValueCents,
+        cashSalesCents: overview.paymentBreakdown.cashCents,
+        cardSalesCents: overview.paymentBreakdown.cardCents,
+        activeProductsCount: overview.kpis.totalActiveSkus,
+        lowStockCount: overview.kpis.lowStockCount,
+        outOfStockCount: overview.kpis.outOfStockCount,
+        inventoryCostValueCents: overview.kpis.inventoryCostValueCents,
+        inventoryRetailValueCents: overview.kpis.inventoryRetailValueCents,
+        activeTerminalsCount: terminalsList.filter((t) => t.status === 'active').length,
+        activeStaffCount: staffRows.filter((s) => s.isActive).length,
+        openShiftsCount: openShifts.length,
+        openShiftExpectedCashCents: openShifts.reduce((sum, s) => sum + s.expectedClosingCents, 0),
+        monthlySeries: overview.periodSeries.slice(-6).map((b) => ({
+          monthKey: b.periodKey,
+          totalCents: b.grossSalesCents,
+          refundsCents: b.refundsCents,
+          netCents: b.netSalesCents,
+          salesCount: b.salesCount,
+        })),
+        topProducts: overview.productPerformance.slice(0, 5).map((p) => ({
+          productId: p.productId,
+          name: p.name,
+          sku: p.sku,
+          unitsSold: p.netUnitsSold,
+          revenueCents: p.netRevenueCents,
+        })),
+        categoryBreakdown: overview.categoryPerformance.slice(0, 6).map((c) => ({
+          category: c.category,
+          unitsSold: c.unitsSold,
+          revenueCents: c.netRevenueCents,
+          sharePct: c.sharePct,
+        })),
+        recentSales: recentSales.map((s) => ({
+          id: s.id,
+          saleNumber: s.saleNumber,
+          cashierName: s.cashierNameSnapshot,
+          terminalCode: s.terminalCodeSnapshot,
+          paymentMethod: s.paymentMethod,
+          totalCents: s.totalCents,
+          refundedCents: s.refundedCents ?? 0,
+          status: s.status,
+          occurredAt: s.completedAt ?? s.occurredAt,
+        })),
+      };
     },
   };
 

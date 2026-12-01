@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Activity,
   Check,
   Copy,
   KeyRound,
+  Minus,
   Monitor,
   Plus,
   RefreshCw,
+  Search,
+  Shield,
+  ShieldCheck,
   UserCheck,
   UserPlus,
   UserX,
@@ -14,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
+import { ROLE_PERMISSIONS, type Permission } from '../../shared/permissions.ts';
 import { apiClient, type IssuedResetTokenResponse } from '../../lib/api.ts';
 import type {
   ActivityLogRecord,
@@ -23,6 +28,7 @@ import type {
   TerminalRecord,
 } from '../../shared/types.ts';
 import { Card } from '../../components/ui/Card.tsx';
+import { KpiCard } from '../../components/ui/KpiCard.tsx';
 import { Button } from '../../components/ui/Button.tsx';
 import { SelectField, TextField } from '../../components/ui/Input.tsx';
 import { EmptyState } from '../../components/ui/EmptyState.tsx';
@@ -38,7 +44,26 @@ interface StaffTerminalsViewProps {
   onReturnToPos: () => void;
 }
 
-type StaffTab = 'team' | 'activity';
+type StaffTab = 'team' | 'permissions' | 'activity';
+
+const ALL_PERMISSION_ROWS: Array<{ key: Permission; es: string; en: string }> = [
+  { key: 'pos:operate', es: 'Operar Punto de Venta (TPV)', en: 'Operate Point of Sale (POS)' },
+  { key: 'sales:create_own', es: 'Registrar ventas propias', en: 'Create own sales' },
+  { key: 'shifts:own', es: 'Abrir / cerrar turno propio de caja', en: 'Open / close own cash shift' },
+  { key: 'products:read', es: 'Consultar catálogo de productos', en: 'View product catalogue' },
+  { key: 'dashboard:view', es: 'Ver panel principal y KPIs', en: 'View dashboard & KPIs' },
+  { key: 'products:write', es: 'Crear y editar productos / categorías', en: 'Create & edit products / categories' },
+  { key: 'inventory:manage', es: 'Gestionar stock, mermas y recuentos', en: 'Manage stock, damage & counts' },
+  { key: 'sales:view', es: 'Consultar historial completo de ventas', en: 'View full store sales history' },
+  { key: 'sales:refund', es: 'Autorizar devoluciones totales y parciales', en: 'Authorize full & partial refunds' },
+  { key: 'cash:manage', es: 'Gestionar todos los turnos de caja y cajón', en: 'Manage all cash shifts & drawer' },
+  { key: 'reports:view', es: 'Ver informes operativos y exportar CSV', en: 'View operational reports & CSV export' },
+  { key: 'staff:view', es: 'Consultar equipo y roles', en: 'View staff directory & roles' },
+  { key: 'staff:manage', es: 'Crear, cambiar rol y desactivar personal', en: 'Create, update role & deactivate staff' },
+  { key: 'terminals:register', es: 'Registrar y configurar terminales', en: 'Register & configure terminals' },
+  { key: 'activity:view_all', es: 'Auditar actividad de toda la tienda', en: 'Audit full-shop activity logs' },
+  { key: 'shop:update', es: 'Editar perfil de tienda y configuración', en: 'Edit shop profile & settings' },
+];
 
 export function StaffTerminalsView({
   staffList,
@@ -81,7 +106,31 @@ export function StaffTerminalsView({
   // Activity logs
   const [activityLogs, setActivityLogs] = useState<ActivityLogRecord[]>([]);
   const [activityScope, setActivityScope] = useState<'all' | 'self'>('self');
+  const [activitySearch, setActivitySearch] = useState('');
   const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const staffStats = useMemo(() => {
+    const active = staffList.filter((m) => m.isActive);
+    return {
+      activeCount: active.length,
+      totalCount: staffList.length,
+      owners: active.filter((m) => m.role === 'owner').length,
+      managers: active.filter((m) => m.role === 'manager').length,
+      cashiers: active.filter((m) => m.role === 'cashier').length,
+    };
+  }, [staffList]);
+
+  const filteredLogs = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    if (!q) return activityLogs;
+    return activityLogs.filter(
+      (log) =>
+        log.actorEmail.toLowerCase().includes(q) ||
+        log.action.toLowerCase().includes(q) ||
+        log.targetType.toLowerCase().includes(q) ||
+        log.targetId.toLowerCase().includes(q)
+    );
+  }, [activityLogs, activitySearch]);
 
   const canViewStaff = !isAuthenticated || can('staff:view');
   const canManageStaff = isAuthenticated && can('staff:manage');
@@ -317,6 +366,18 @@ export function StaffTerminalsView({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'permissions'}
+            onClick={() => setActiveTab('permissions')}
+            className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              activeTab === 'permissions' ? 'bg-brand text-white' : 'text-ink-muted hover:text-ink'
+            }`}
+          >
+            <Shield className="w-4 h-4" aria-hidden="true" />
+            <span>{t.staff.tabPermissions}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'activity'}
             onClick={() => setActiveTab('activity')}
             className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
@@ -327,6 +388,34 @@ export function StaffTerminalsView({
             <span>{t.staff.tabActivityLogs}</span>
           </button>
         </div>
+      </div>
+
+      {/* Staff Overview KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiCard
+          label={t.staff.kpiActiveStaff}
+          value={`${staffStats.activeCount} / ${staffStats.totalCount}`}
+          icon={<Users className="w-5 h-5" />}
+          tone="brand"
+        />
+        <KpiCard
+          label={t.staff.kpiOwners}
+          value={String(staffStats.owners)}
+          icon={<ShieldCheck className="w-5 h-5" />}
+          tone="highlight"
+        />
+        <KpiCard
+          label={t.staff.kpiManagers}
+          value={String(staffStats.managers)}
+          icon={<UserCheck className="w-5 h-5" />}
+          tone="neutral"
+        />
+        <KpiCard
+          label={t.staff.kpiCashiers}
+          value={String(staffStats.cashiers)}
+          icon={<Monitor className="w-5 h-5" />}
+          tone="neutral"
+        />
       </div>
 
       {notice ? (
@@ -534,6 +623,58 @@ export function StaffTerminalsView({
             </Card>
           </div>
         </div>
+      ) : activeTab === 'permissions' ? (
+        <Card title={t.staff.permissionsTitle} subtitle={t.staff.permissionsSubtitle}>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-line text-xs text-ink-muted">
+                  <th className="py-2.5 pr-4 font-semibold">{t.staff.permissionsColCapability}</th>
+                  <th className="py-2.5 px-4 font-semibold text-center">{t.auth.roleOwner}</th>
+                  <th className="py-2.5 px-4 font-semibold text-center">{t.auth.roleManager}</th>
+                  <th className="py-2.5 pl-4 font-semibold text-center">{t.auth.roleCashier}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {ALL_PERMISSION_ROWS.map((row) => {
+                  const roles: StaffRole[] = ['owner', 'manager', 'cashier'];
+                  return (
+                    <tr key={row.key} className="hover:bg-surface-subtle/60">
+                      <td className="py-2.5 pr-4">
+                        <p className="text-sm font-medium text-ink">
+                          {locale === 'es' ? row.es : row.en}
+                        </p>
+                        <p className="font-mono text-[11px] text-ink-muted">{row.key}</p>
+                      </td>
+                      {roles.map((r) => {
+                        const granted = ROLE_PERMISSIONS[r].has(row.key);
+                        return (
+                          <td key={r} className="py-2.5 px-4 text-center">
+                            {granted ? (
+                              <span
+                                className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-status-ok/10 text-status-ok"
+                                aria-label="Allowed"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center justify-center w-6 h-6 text-ink-muted/40"
+                                aria-label="Not allowed"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       ) : (
         /* Audited User Activity Logs Tab */
         <Card
@@ -543,15 +684,31 @@ export function StaffTerminalsView({
           }
           action={
             isAuthenticated ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={loadingLogs}
-                onClick={() => void loadActivityLogs()}
-                icon={<RefreshCw className={`w-4 h-4 ${loadingLogs ? 'animate-spin' : ''}`} />}
-              >
-                {t.staff.activityRefresh}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search
+                    className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={activitySearch}
+                    onChange={(e) => setActivitySearch(e.target.value)}
+                    placeholder={t.staff.activitySearchPlaceholder}
+                    aria-label={t.staff.activitySearchPlaceholder}
+                    className="min-h-9 pl-8 pr-3 py-1 rounded-[10px] border border-line bg-surface-subtle text-xs text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  />
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={loadingLogs}
+                  onClick={() => void loadActivityLogs()}
+                  icon={<RefreshCw className={`w-4 h-4 ${loadingLogs ? 'animate-spin' : ''}`} />}
+                >
+                  {t.staff.activityRefresh}
+                </Button>
+              </div>
             ) : null
           }
         >
@@ -566,7 +723,7 @@ export function StaffTerminalsView({
                 </Button>
               }
             />
-          ) : activityLogs.length === 0 ? (
+          ) : filteredLogs.length === 0 ? (
             <EmptyState
               icon={<Activity className="w-5 h-5" />}
               title={t.staff.activityEmptyTitle}
@@ -584,7 +741,7 @@ export function StaffTerminalsView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {activityLogs.map((log) => (
+                  {filteredLogs.map((log) => (
                     <tr key={log.id} className="hover:bg-surface-subtle/60">
                       <td className="py-3 pr-4 font-mono text-xs text-ink-muted whitespace-nowrap rf-tabular">
                         {formatTimestamp(log.createdAt)}
