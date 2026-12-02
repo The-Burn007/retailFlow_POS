@@ -620,7 +620,7 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     expect(managerCreate.statusCode).toBe(201);
     expect(managerCreate.json().mustChangePassword).toBe(true);
 
-    // Owner also creates a second staff member who will sign in via Firebase (not password-authenticated)
+    // Owner also creates a second staff member who will sign in via Firebase (mustChangePassword: true initially)
     const googleStaffCreate = await app.inject({
       method: 'POST',
       url: '/api/staff',
@@ -845,8 +845,28 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     expect(reuseAttempt.statusCode).toBe(400);
     expect(reuseAttempt.json().code).toBe('PASSWORD_REUSE_NOT_ALLOWED');
 
+    // Firebase-authenticated staff with mustChangePassword=true MUST also be blocked until password is changed
+    const googleBlockedProductsRes = await app.inject({
+      method: 'GET',
+      url: '/api/products',
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+    });
+    expect(googleBlockedProductsRes.statusCode).toBe(403);
+    expect(googleBlockedProductsRes.json().code).toBe('PASSWORD_CHANGE_REQUIRED');
+
+    // Once the Firebase-authenticated cashier rotates their temporary password via recovery route, access unlocks
+    const googleRotateRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { authorization: 'Bearer firebase-valid-cashier-token' },
+      payload: {
+        currentPassword: 'UnusedTempPassword2026',
+        newPassword: 'GoogleCashierPerm2026',
+      },
+    });
+    expect(googleRotateRes.statusCode).toBe(200);
+
     // Control 2: Temporary-password Manager cannot approve a cashier refund via credential override
-    // (First complete a sale as the unaffected Firebase-authenticated cashier — Control 3!)
     const googleProductsRes = await app.inject({
       method: 'GET',
       url: '/api/products',
@@ -987,6 +1007,235 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
       headers: { authorization: `Bearer ${resetStaffLogin.json().token as string}` },
     });
     expect(resetStaffProducts.statusCode).toBe(200);
+
+    await app.close();
+  });
+
+  it('blocks Firebase-authenticated staff with mustChangePassword=true on protected routes, preserves recovery routes, and allows normal Firebase accounts', async () => {
+    const { repos } = createInMemoryRepos();
+    const app = await createApiApp({
+      repos,
+      verifyFirebaseToken: async (token: string) => {
+        if (token === 'firebase-temp-staff-token') {
+          return {
+            uid: 'firebase-uid-temp-staff',
+            email: 'firebase-temp@retailflow.es',
+            name: 'Firebase Temp Cashier',
+          } as unknown as import('firebase-admin/auth').DecodedIdToken;
+        }
+        if (token === 'firebase-normal-staff-token') {
+          return {
+            uid: 'firebase-uid-normal-staff',
+            email: 'firebase-normal@retailflow.es',
+            name: 'Firebase Normal Cashier',
+          } as unknown as import('firebase-admin/auth').DecodedIdToken;
+        }
+        throw new Error('Invalid Firebase token');
+      },
+    });
+
+    // Bootstrap owner
+    const ownerSetup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/setup-owner',
+      payload: {
+        displayName: 'Owner Principal',
+        email: 'owner-fb@retailflow.es',
+        password: 'OwnerPassword2026',
+        shopName: 'RetailFlow Firebase Test',
+        preferredLocale: 'es',
+      },
+    });
+    expect(ownerSetup.statusCode).toBe(201);
+    const ownerToken = ownerSetup.json().token as string;
+
+    // Seed a product for checkout route assertions
+    const prodRes = await app.inject({
+      method: 'POST',
+      url: '/api/products',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        sku: 'FB-001',
+        barcode: '8412345678925',
+        name: 'Bolígrafo Azul',
+        category: 'Papelería',
+        purchasePriceCents: 100,
+        unitPriceCents: 250,
+        stockQuantity: 15,
+        lowStockThreshold: 2,
+        isActive: true,
+      },
+    });
+    expect(prodRes.statusCode).toBe(201);
+    const product = prodRes.json();
+
+    // Provision staff #1 with temporary password (mustChangePassword: true)
+    const tempStaffRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        displayName: 'Firebase Temp Cashier',
+        email: 'firebase-temp@retailflow.es',
+        role: 'cashier',
+        preferredLocale: 'es',
+        temporaryPassword: 'TempFirebasePass2026',
+      },
+    });
+    expect(tempStaffRes.statusCode).toBe(201);
+    expect(tempStaffRes.json().mustChangePassword).toBe(true);
+
+    // Provision staff #2 and clear mustChangePassword via password reset (normal Firebase control)
+    const normalStaffRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        displayName: 'Firebase Normal Cashier',
+        email: 'firebase-normal@retailflow.es',
+        role: 'cashier',
+        preferredLocale: 'es',
+        temporaryPassword: 'InitialNormalPass2026',
+      },
+    });
+    expect(normalStaffRes.statusCode).toBe(201);
+    const normalStaffId = normalStaffRes.json().id as number;
+
+    const resetIssue = await app.inject({
+      method: 'POST',
+      url: `/api/staff/${normalStaffId}/reset-token`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(resetIssue.statusCode).toBe(201);
+
+    const resetConfirm = await app.inject({
+      method: 'POST',
+      url: '/api/auth/password-reset/confirm',
+      payload: {
+        token: resetIssue.json().resetToken as string,
+        newPassword: 'NormalFirebasePass2026',
+      },
+    });
+    expect(resetConfirm.statusCode).toBe(200);
+
+    // 1. Control: normal Firebase-authenticated staff (mustChangePassword: false) accesses protected routes
+    const normalMe = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { authorization: 'Bearer firebase-normal-staff-token' },
+    });
+    expect(normalMe.statusCode).toBe(200);
+    expect(normalMe.json().staff.mustChangePassword).toBe(false);
+
+    const normalProducts = await app.inject({
+      method: 'GET',
+      url: '/api/products',
+      headers: { authorization: 'Bearer firebase-normal-staff-token' },
+    });
+    expect(normalProducts.statusCode).toBe(200);
+
+    // 2. Bypass prevention: Firebase-authenticated staff with mustChangePassword=true MUST receive 403 PASSWORD_CHANGE_REQUIRED
+    const blockedRoutes: Array<{
+      method: 'GET' | 'POST';
+      url: string;
+      headers?: Record<string, string>;
+      payload?: Record<string, unknown>;
+    }> = [
+      { method: 'GET', url: '/api/shop' },
+      { method: 'GET', url: '/api/products' },
+      { method: 'GET', url: '/api/terminals' },
+      { method: 'GET', url: '/api/activity-logs' },
+      { method: 'GET', url: '/api/cash-shifts' },
+      {
+        method: 'POST',
+        url: '/api/sales',
+        payload: { clientSaleUuid: 'fb-blocked-sale-1', items: [{ productId: product.id, quantity: 1 }] },
+      },
+      {
+        method: 'POST',
+        url: '/api/sync/operations',
+        payload: {
+          operationId: 'fb-blocked-sync-1',
+          deviceId: 'TERM-01',
+          entityType: 'shop',
+          action: 'update',
+          payload: { name: 'Blocked Sync' },
+        },
+      },
+      {
+        method: 'GET',
+        url: '/api/hardware/status',
+        headers: { 'x-retailflow-client': 'retailflow-web' },
+      },
+    ];
+
+    for (const route of blockedRoutes) {
+      const res = await app.inject({
+        method: route.method,
+        url: route.url,
+        headers: {
+          authorization: 'Bearer firebase-temp-staff-token',
+          ...(route.headers ?? {}),
+        },
+        payload: route.payload,
+      });
+      expect(res.statusCode, `Firebase temp user ${route.method} ${route.url}`).toBe(403);
+      expect(res.json().code, `Firebase temp user ${route.method} ${route.url} code`).toBe(
+        'PASSWORD_CHANGE_REQUIRED'
+      );
+    }
+
+    // 3. Permitted recovery routes MUST continue to work for Firebase temp user
+    const tempMe = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { authorization: 'Bearer firebase-temp-staff-token' },
+    });
+    expect(tempMe.statusCode).toBe(200);
+    expect(tempMe.json().staff.mustChangePassword).toBe(true);
+
+    const tempLogout = await app.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { authorization: 'Bearer firebase-temp-staff-token' },
+    });
+    expect(tempLogout.statusCode).toBe(200);
+    expect(tempLogout.json().ok).toBe(true);
+
+    const tempChangePwd = await app.inject({
+      method: 'POST',
+      url: '/api/auth/change-password',
+      headers: { authorization: 'Bearer firebase-temp-staff-token' },
+      payload: {
+        currentPassword: 'TempFirebasePass2026',
+        newPassword: 'RotatedFirebasePass2026',
+      },
+    });
+    expect(tempChangePwd.statusCode).toBe(200);
+
+    // 4. After password rotation, Firebase user now has mustChangePassword=false and can access protected routes
+    const unlockedMe = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { authorization: 'Bearer firebase-temp-staff-token' },
+    });
+    expect(unlockedMe.statusCode).toBe(200);
+    expect(unlockedMe.json().staff.mustChangePassword).toBe(false);
+
+    const unlockedProducts = await app.inject({
+      method: 'GET',
+      url: '/api/products',
+      headers: { authorization: 'Bearer firebase-temp-staff-token' },
+    });
+    expect(unlockedProducts.statusCode).toBe(200);
+
+    const unlockedSale = await app.inject({
+      method: 'POST',
+      url: '/api/sales',
+      headers: { authorization: 'Bearer firebase-temp-staff-token' },
+      payload: { clientSaleUuid: 'fb-unlocked-sale-1', items: [{ productId: product.id, quantity: 1 }] },
+    });
+    expect(unlockedSale.statusCode).toBe(201);
 
     await app.close();
   });

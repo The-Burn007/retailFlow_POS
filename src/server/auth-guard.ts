@@ -135,6 +135,14 @@ export function createAuthGuards(deps: AuthGuardDeps) {
           return;
         }
 
+        if (!options.allowPendingPasswordChange && staff.mustChangePassword) {
+          await reply.code(403).send({
+            error: 'Password change required before accessing this operation.',
+            code: 'PASSWORD_CHANGE_REQUIRED',
+          });
+          return;
+        }
+
         request.staffUser = staff;
       } catch (error) {
         console.error('Firebase token verification failed:', error);

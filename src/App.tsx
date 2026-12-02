@@ -51,7 +51,6 @@ function RetailFlowShell() {
   const { t } = useI18n();
   const {
     isAuthenticated,
-    authMode,
     staff,
     shop,
     authError,
@@ -60,9 +59,7 @@ function RetailFlowShell() {
     getToken,
     handleApiAuthError,
   } = useAuth();
-  const passwordChangeRequired = Boolean(
-    isAuthenticated && authMode === 'session' && staff?.mustChangePassword
-  );
+  const passwordChangeRequired = Boolean(isAuthenticated && staff?.mustChangePassword);
   const { isOnline, pendingCount, failedCount, flushQueue } = useOffline();
 
   const [showLoginScreen, setShowLoginScreen] = useState(false);

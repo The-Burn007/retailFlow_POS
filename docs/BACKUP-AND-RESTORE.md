@@ -33,6 +33,10 @@ Before onboarding live store financial data, a Cloud SQL administrator must insp
 4. **Instance Protection & Access Separation:**
    - Verify `deletionProtectionEnabled` is `true` on the production instance.
    - Confirm the application runtime credentials (`SQL_USER`) do **not** hold instance deletion, backup deletion, or superuser privileges, and keep `SQL_ADMIN_USER` strictly for controlled migrations.
+5. **Runtime Role Least Privilege (Development Evidence vs. Production Requirement):**
+   - **Development Database Evidence (`cloud_sql_development_database`, PostgreSQL `18.6`):** Read-only catalog inspection showed `ai_studio_app_user` (`SQL_USER`) has no superuser/DDL/role-creation flags (`rolsuper=false`, `rolcreaterole=false`, `rolcreatedb=false`, `rolbypassrls=false`) and zero direct object-level `GRANT`s, relying instead on platform-provisioned predefined roles `pg_read_all_data`, `pg_write_all_data`, and `pg_monitor`.
+   - **Why Broad Predefined Roles Are Not Necessary for Production:** `pg_read_all_data` and `pg_write_all_data` grant read/write/delete across **all** tables in **all** schemas (bypassing object-level `GRANT`s, including future admin/compliance schemas and append-only audit/ledger tables such as `activity_logs` and `stock_movements`), and `pg_monitor` exposes cluster monitoring views (`pg_stat_activity`, server stats) not needed by the POS runtime.
+   - **Required Production Least-Privilege Model (External Prerequisite — Not Yet Verified):** Before live store go-live, provision the production `SQL_USER` **without** `pg_read_all_data`, `pg_write_all_data`, or `pg_monitor`. Instead grant only `USAGE` on schema `public`, `USAGE, SELECT` on required `public` sequences, and explicit table-level DML grants (`SELECT, INSERT, UPDATE, DELETE` on operational tables, and `SELECT, INSERT` only on append-only audit/ledger tables like `activity_logs` and `stock_movements`), then verify the application end-to-end against a staging copy before cutting over. Never revoke predefined roles on an active database until explicit object-level grants are applied and tested.
 
 ---
 

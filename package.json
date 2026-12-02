@@ -47,5 +47,9 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@esbuild-kit/core-utils>esbuild": "^0.25.12"
   }
 }
