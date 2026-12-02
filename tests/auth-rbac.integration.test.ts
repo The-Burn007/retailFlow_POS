@@ -666,15 +666,72 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     expect(tempLogin1.json().staff.mustChangePassword).toBe(true);
     const tempTokenLogout = tempLogin1.json().token as string;
 
-    // Protected business API operations MUST fail with 403 PASSWORD_CHANGE_REQUIRED
-    const blockedEndpoints: Array<{ method: 'GET' | 'POST'; url: string; headers?: Record<string, string>; payload?: Record<string, unknown> }> = [
+    // Protected business API operations (reads and write mutations across all subsystems) MUST fail with 403 PASSWORD_CHANGE_REQUIRED
+    const blockedEndpoints: Array<{
+      method: 'GET' | 'POST' | 'PUT';
+      url: string;
+      headers?: Record<string, string>;
+      payload?: Record<string, unknown>;
+    }> = [
       { method: 'GET', url: '/api/dashboard' },
       { method: 'GET', url: '/api/shop' },
+      {
+        method: 'PUT',
+        url: '/api/shop',
+        payload: {
+          name: 'Blocked Shop Update',
+          addressLine: '',
+          city: '',
+          postalCode: '',
+          defaultLocale: 'es',
+          receiptFooter: '',
+        },
+      },
       { method: 'GET', url: '/api/products' },
+      {
+        method: 'POST',
+        url: '/api/products',
+        payload: {
+          sku: 'BLK-001',
+          barcode: null,
+          name: 'Blocked Product',
+          category: 'General',
+          unitPriceCents: 300,
+          stockQuantity: 5,
+          lowStockThreshold: 1,
+          isActive: true,
+        },
+      },
+      {
+        method: 'POST',
+        url: '/api/inventory/movements',
+        payload: {
+          productId: product.id,
+          movementType: 'stock_in',
+          quantityDelta: 2,
+          reason: 'Blocked temp password adjustment',
+        },
+      },
       { method: 'GET', url: '/api/staff' },
+      {
+        method: 'POST',
+        url: '/api/staff',
+        payload: {
+          displayName: 'Blocked Staff',
+          email: 'blocked-staff@retailflow.es',
+          role: 'cashier',
+          preferredLocale: 'es',
+          temporaryPassword: 'TempBlockedPass2026',
+        },
+      },
       { method: 'GET', url: '/api/terminals' },
       { method: 'GET', url: '/api/activity-logs' },
       { method: 'GET', url: '/api/cash-shifts' },
+      {
+        method: 'POST',
+        url: '/api/cash-shifts/open',
+        payload: { terminalCode: 'TERM-01', openingBalanceCents: 10000 },
+      },
       { method: 'GET', url: '/api/reports/overview' },
       {
         method: 'POST',
@@ -682,9 +739,32 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
         payload: { clientSaleUuid: 'blocked-sale-1', items: [{ productId: product.id, quantity: 1 }] },
       },
       {
+        method: 'POST',
+        url: '/api/sync/operations',
+        payload: {
+          operationId: 'blocked-sync-op-1',
+          deviceId: 'TERM-01',
+          entityType: 'shop',
+          action: 'update',
+          payload: { name: 'Blocked Sync Update' },
+        },
+      },
+      {
         method: 'GET',
         url: '/api/hardware/status',
         headers: { 'x-retailflow-client': 'retailflow-web' },
+      },
+      {
+        method: 'POST',
+        url: '/api/hardware/printer/test',
+        headers: { 'x-retailflow-client': 'retailflow-web' },
+        payload: {},
+      },
+      {
+        method: 'POST',
+        url: '/api/hardware/cash-drawer/open',
+        headers: { 'x-retailflow-client': 'retailflow-web' },
+        payload: { reason: 'Blocked temp password drawer kick' },
       },
     ];
 
@@ -727,7 +807,7 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     expect(postLogoutCheck.statusCode).toBe(401);
     expect(postLogoutCheck.json().code).toBe('SESSION_REVOKED');
 
-    // Re-login to test password rotation recovery route
+    // Re-login twice to test password rotation recovery route + revocation of concurrent temp sessions
     const tempLogin2 = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
@@ -739,6 +819,18 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
     });
     expect(tempLogin2.statusCode).toBe(200);
     const tempToken = tempLogin2.json().token as string;
+
+    const tempLoginConcurrent = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: {
+        email: 'temp-manager@retailflow.es',
+        password: 'TempManagerPass2026',
+        terminalCode: 'TERM-01',
+      },
+    });
+    expect(tempLoginConcurrent.statusCode).toBe(200);
+    const tempTokenConcurrent = tempLoginConcurrent.json().token as string;
 
     // Reusing the exact same temporary password must be rejected
     const reuseAttempt = await app.inject({
@@ -821,6 +913,15 @@ describe('RetailFlow Auth, Staff Management & Backend RBAC Integration', () => {
       },
     });
     expect(rotateRes.statusCode).toBe(200);
+
+    // Concurrent temporary-password session must be revoked immediately after rotation
+    const concurrentAfterRotate = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { authorization: `Bearer ${tempTokenConcurrent}` },
+    });
+    expect(concurrentAfterRotate.statusCode).toBe(401);
+    expect(concurrentAfterRotate.json().code).toBe('SESSION_REVOKED');
 
     // /api/me now reports mustChangePassword: false
     const meAfterRotate = await app.inject({

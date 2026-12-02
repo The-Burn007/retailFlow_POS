@@ -111,9 +111,20 @@ Development is **not blocked** by hardware procurement. Once the shop purchases/
    - Confirm Spanish bank / payment acquirer and physical terminal manufacturer/model.
    - Confirm integration mode: **standalone manual verification** (already supported by `ExternalBankTerminalAdapter`) vs **semi-integrated local/cloud SDK**.
    - Provide official vendor API/SDK documentation, sandbox credentials, and certification test plan (stored strictly in server-side environment variables).
-5. **Windows Desktop Packaging (Tauri 2):**
-   - Provision a Windows build workstation with Rust (`x86_64-pc-windows-msvc`), MSVC Build Tools, WebView2 Runtime, and `@tauri-apps/cli` + `@tauri-apps/api`.
-   - Implement the four Rust Win32 Print Spooler (`winspool.drv`) IPC commands in `src-tauri/` matching `src/lib/hardware/desktop-bridge.ts`.
+5. **Windows Desktop Packaging (Tauri 2 — Separate Implementation Phase):**
+   - `src-tauri/`, Rust/Tauri configuration, and Windows native packaging are **not present** in this repository. Do **not** assume desktop packaging exists until completed on a Windows build host.
+   - **Required Toolchain & Package Dependencies:**
+     - Windows 10/11 build host (`x86_64-pc-windows-msvc` target), Rust toolchain (`rustc` + `cargo`), Visual Studio C++ Build Tools (MSVC linker + Windows SDK), and Microsoft Edge WebView2 Runtime.
+     - `@tauri-apps/cli` (dev dependency), `@tauri-apps/api`, and Tauri SQLite plugin (`tauri-plugin-sql` or native `rusqlite` bridge) initialized inside `src-tauri/`.
+     - Optional Windows Authenticode code-signing certificate for MSI/NSIS installer distribution.
+   - **Required Native Capabilities (`src-tauri/`):**
+     - Implement the four typed Tauri IPC commands matching `src/lib/hardware/desktop-bridge.ts`: `pos_list_windows_printers`, `pos_check_windows_printer`, `pos_print_raw_escpos`, and `pos_open_cash_drawer`, calling Win32 Print Spooler (`winspool.drv` — `OpenPrinterW`, `StartDocPrinterW`, `WritePrinter`, `EndDocPrinter`, `ClosePrinter`) with `RAW` datatype for ESC/POS byte frames and zero shell execution.
+     - Wire the desktop SQLite persistence bridge so `SqliteDesktopOfflineAdapter` (`src/lib/offline/sqlite-desktop-adapter.ts`) runs against an encrypted/OS-protected local SQLite file under `%LOCALAPPDATA%\RetailFlowPOS` (outside the web bundle) with WAL mode and crash-recovery verification.
+     - Restrict Tauri IPC capability manifests (`src-tauri/capabilities/`) strictly to the packaged POS window origin; never open an unauthenticated localhost/LAN hardware port.
+   - **Required Verification Steps on a Windows Workstation (All Currently UNVERIFIED):**
+     - Build signed/unsigned Windows installer (`tauri build`), install cleanly on Windows 10/11, and confirm `window.__TAURI_INTERNALS__` activates `TauriWindowsPrinterAdapter`.
+     - Verify local SQLite offline product lookup, sealed cash checkout, forced process termination (`taskkill /F`), restart crash recovery, and idempotent reconciliation against Cloud SQL once connectivity returns.
+     - Verify physical USB HID barcode scanner burst capture (Spanish ISO layout), physical 80mm thermal printer ESC/POS output (`€`, `ñ`, accented characters, partial cut, paper-out/offline fault handling), physical RJ11/RJ12 cash drawer kick pulse, and physical bank payment terminal approval/decline/cancel/timeout recovery.
 
 ---
 
