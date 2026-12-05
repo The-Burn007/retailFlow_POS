@@ -8,12 +8,12 @@ import { TextField } from '../../components/ui/Input.tsx';
 import { Modal } from '../../components/ui/Modal.tsx';
 
 const swatches = [
-  { name: 'Sidebar Dark', token: '--color-sidebar', hex: designTokens.colors.sidebar },
-  { name: 'Warm Canvas', token: '--color-canvas', hex: designTokens.colors.canvas },
-  { name: 'Surface White', token: '--color-surface', hex: designTokens.colors.surface },
-  { name: 'Brand Orange', token: '--color-brand', hex: designTokens.colors.brand },
-  { name: 'Soft Highlight', token: '--color-highlight', hex: designTokens.colors.highlight },
-  { name: 'Neutral Border', token: '--color-line', hex: designTokens.colors.border },
+  { key: 'brand', es: 'Marrón arcilla', en: 'Clay Brown', hex: designTokens.colors.brand },
+  { key: 'highlight', es: 'Mantequilla suave', en: 'Soft Butter', hex: designTokens.colors.highlight },
+  { key: 'canvas', es: 'Fondo marfil', en: 'Ivory canvas', hex: designTokens.colors.canvas },
+  { key: 'surface', es: 'Tarjetas', en: 'Cards', hex: designTokens.colors.surface },
+  { key: 'line', es: 'Bordes', en: 'Borders', hex: designTokens.colors.border },
+  { key: 'ink', es: 'Texto principal', en: 'Primary text', hex: designTokens.colors.ink },
 ];
 
 export function DesignSystemView() {
@@ -28,15 +28,16 @@ export function DesignSystemView() {
       <Card title={t.designSystem.paletteTitle}>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
           {swatches.map((swatch) => (
-            <div key={swatch.token} className="space-y-2">
+            <div key={swatch.key} className="space-y-2">
               <div
-                className="h-16 rounded-[12px] border border-line"
+                className="h-16 rounded-[12px] border border-line rf-card-shadow transition-transform duration-150 hover:-translate-y-0.5"
                 style={{ backgroundColor: swatch.hex }}
                 aria-hidden="true"
               />
               <div>
-                <p className="text-xs font-semibold text-ink">{swatch.name}</p>
-                <p className="text-[11px] font-mono text-ink-muted">{swatch.hex}</p>
+                <p className="text-xs font-semibold text-ink">
+                  {locale === 'es' ? swatch.es : swatch.en}
+                </p>
               </div>
             </div>
           ))}
@@ -47,32 +48,32 @@ export function DesignSystemView() {
         <Card title={t.designSystem.typographyTitle}>
           <div className="space-y-4">
             <div>
-              <p className="text-xs text-ink-muted">Heading · Rubik SemiBold</p>
-              <p className="font-heading text-2xl font-semibold text-ink mt-0.5">
-                RetailFlow POS — Operaciones de Tienda
+              <p className="text-xs text-ink-muted">
+                {locale === 'es' ? 'Títulos principales' : 'Headings'}
+              </p>
+              <p className="font-heading text-2xl font-bold text-ink tracking-tight mt-0.5">
+                {locale === 'es'
+                  ? 'RetailFlow POS — Gestión de tienda'
+                  : 'RetailFlow POS — Shop Operations'}
               </p>
             </div>
-            <div className="pt-3 border-t border-line">
-              <p className="text-xs text-ink-muted">Body · Nunito Sans Regular / Medium</p>
+            <div className="pt-3 border-t border-line/70">
+              <p className="text-xs text-ink-muted">
+                {locale === 'es' ? 'Texto de lectura' : 'Body text'}
+              </p>
               <p className="text-sm text-ink mt-0.5 leading-relaxed">
-                Warm-neutral surfaces, 10–14px corner radii, restrained shadows, and minimum 44px
-                touch targets across desktop, tablet, and mobile.
+                {locale === 'es'
+                  ? 'Interfaz limpia y cómoda para trabajar todo el día en caja, catálogo, inventario e informes, tanto en escritorio como en pantalla táctil.'
+                  : 'Clean, comfortable interface designed for all-day use across checkout, catalogue, inventory, and reports on desktop and touchscreens.'}
               </p>
             </div>
-            <div className="pt-3 border-t border-line">
-              <p className="text-xs text-ink-muted">Tabular Numerals · JetBrains Mono</p>
-              <p className="font-mono rf-tabular text-lg font-semibold text-ink mt-0.5">
-                {formatEurCents(parsedCents ?? 0, locale)} · HOM-BOT-500 · 8410001000012
+            <div className="pt-3 border-t border-line/70">
+              <p className="text-xs text-ink-muted">
+                {locale === 'es' ? 'Formato de importes (EUR)' : 'Amount format (EUR)'}
               </p>
-            </div>
-            <div className="pt-3 border-t border-line flex flex-wrap gap-3 text-xs font-mono text-ink-muted">
-              <span>radius-sm: {designTokens.radii.sm}</span>
-              <span>·</span>
-              <span>radius-md: {designTokens.radii.md}</span>
-              <span>·</span>
-              <span>radius-lg: {designTokens.radii.lg}</span>
-              <span>·</span>
-              <span>touch: ≥{designTokens.layout.minTouchTargetPx}px</span>
+              <p className="font-heading rf-tabular text-xl font-bold text-brand mt-0.5">
+                {formatEurCents(parsedCents ?? 0, locale)}
+              </p>
             </div>
           </div>
         </Card>
@@ -86,11 +87,11 @@ export function DesignSystemView() {
               <Button variant="primary" onClick={() => setModalOpen(true)}>
                 {t.designSystem.openSampleModal}
               </Button>
-              <Button variant="highlight" onClick={() => setSampleEur('18,50')}>
-                18,50 €
+              <Button variant="highlight" onClick={() => setSampleEur('24,90')}>
+                24,90 €
               </Button>
-              <Button variant="secondary" onClick={() => setSampleEur('15,00')}>
-                15,00 €
+              <Button variant="secondary" onClick={() => setSampleEur('18,50')}>
+                18,50 €
               </Button>
               <Button variant="ghost" onClick={() => setSampleEur('0,00')}>
                 0,00 €
@@ -104,7 +105,7 @@ export function DesignSystemView() {
               onChange={(e) => setSampleEur(e.target.value)}
               hint={
                 parsedCents !== null
-                  ? `${t.designSystem.sampleInputHint} → ${formatEurCents(parsedCents, locale)}`
+                  ? `${t.designSystem.sampleInputHint}: ${formatEurCents(parsedCents, locale)}`
                   : t.catalog.invalidPrice
               }
               error={parsedCents === null ? t.catalog.invalidPrice : undefined}

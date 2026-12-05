@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   BarChart3,
@@ -14,6 +15,7 @@ import {
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { apiClient } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { formatDateTime, formatEurCents } from '../../shared/format.ts';
 import type {
   CashierPerformanceRow,
@@ -33,6 +35,9 @@ import { KpiCard } from '../../components/ui/KpiCard.tsx';
 import { Button } from '../../components/ui/Button.tsx';
 import { DataTable, type DataTableColumn } from '../../components/ui/DataTable.tsx';
 import { EmptyState } from '../../components/ui/EmptyState.tsx';
+import { PeriodBarChart } from '../../components/ui/PeriodBarChart.tsx';
+import { RadialProgressGauge } from '../../components/ui/RadialProgressGauge.tsx';
+import { RF_EASE } from '../../components/ui/MotionPrimitives.tsx';
 import { ToastNotice, type NoticeTone } from '../../components/ui/Toast.tsx';
 
 interface ReportsViewProps {
@@ -134,13 +139,16 @@ export function ReportsView({ staffList }: ReportsViewProps) {
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to load reports.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudieron cargar los informes.',
+            en: 'Could not load reports.',
+          }),
         });
       }
     } finally {
       setLoading(false);
     }
-  }, [getToken, handleApiAuthError, isAuthenticated, queryFilters]);
+  }, [getToken, handleApiAuthError, isAuthenticated, locale, queryFilters]);
 
   useEffect(() => {
     void loadReports();
@@ -159,7 +167,10 @@ export function ReportsView({ staffList }: ReportsViewProps) {
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to export CSV.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo exportar el archivo CSV.',
+            en: 'Could not export the CSV file.',
+          }),
         });
       }
     } finally {
@@ -168,10 +179,6 @@ export function ReportsView({ staffList }: ReportsViewProps) {
   };
 
   const chartBuckets = useMemo(() => (report?.periodSeries ?? []).slice(-12), [report]);
-  const chartMax = useMemo(
-    () => Math.max(...chartBuckets.map((b) => Math.max(b.grossSalesCents, b.netSalesCents)), 1),
-    [chartBuckets]
-  );
 
   const seriesColumns: Array<DataTableColumn<SalesTimeSeriesBucket>> = [
     {
@@ -446,7 +453,11 @@ export function ReportsView({ staffList }: ReportsViewProps) {
       key: 'type',
       header: t.reports.colRefundType,
       sortValue: (r) => r.refundType,
-      render: (r) => <span className="text-xs capitalize text-ink">{r.refundType}</span>,
+      render: (r) => (
+        <span className="text-xs text-ink">
+          {r.refundType === 'full' ? t.sales.refundStatusFull : t.sales.refundStatusPartial}
+        </span>
+      ),
     },
     {
       key: 'method',
@@ -464,7 +475,13 @@ export function ReportsView({ staffList }: ReportsViewProps) {
       sortValue: (r) => r.authorizedByName,
       render: (r) => (
         <span className="text-xs text-ink">
-          {r.authorizedByName} ({r.authorizedByRole})
+          {r.authorizedByName} (
+          {r.authorizedByRole === 'owner'
+            ? t.auth.roleOwner
+            : r.authorizedByRole === 'manager'
+              ? t.auth.roleManager
+              : t.auth.roleCashier}
+          )
         </span>
       ),
     },
@@ -538,7 +555,9 @@ export function ReportsView({ staffList }: ReportsViewProps) {
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.reports.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.reports.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.reports.subtitle}</p>
         </div>
         {isAuthenticated ? (
@@ -599,7 +618,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                   onClick={() => applyPreset(preset.id)}
                   className={`min-h-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     datePreset === preset.id
-                      ? 'bg-surface text-ink border border-line'
+                      ? 'bg-surface text-ink border border-line rf-card-shadow'
                       : 'text-ink-muted hover:text-ink border border-transparent'
                   }`}
                 >
@@ -697,7 +716,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
       </Card>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         <KpiCard
           label={t.reports.kpiNetSales}
           value={formatEurCents(report?.kpis.netSalesCents ?? 0, locale)}
@@ -717,7 +736,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
           value={`${report?.paymentBreakdown.cashSharePct ?? 0}% / ${report?.paymentBreakdown.cardSharePct ?? 0}%`}
           meta={`${formatEurCents(report?.paymentBreakdown.cashCents ?? 0, locale)} / ${formatEurCents(report?.paymentBreakdown.cardCents ?? 0, locale)}`}
           icon={<CreditCard className="w-5 h-5" />}
-          tone="neutral"
+          tone="accent"
         />
         <KpiCard
           label={t.reports.kpiInventoryRetail}
@@ -743,36 +762,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                 description={t.reports.emptyTableBody}
               />
             ) : (
-              <div className="space-y-4">
-                <div className="grid grid-flow-col auto-cols-fr gap-2 sm:gap-3 items-end h-56 pt-4">
-                  {chartBuckets.map((bucket, idx) => {
-                    const isLatest = idx === chartBuckets.length - 1;
-                    const netPct = Math.max(8, Math.round((bucket.netSalesCents / chartMax) * 100));
-                    return (
-                      <div
-                        key={bucket.periodKey}
-                        className="flex flex-col items-center gap-1.5 h-full justify-end min-w-0"
-                        title={`${bucket.periodKey}: ${formatEurCents(bucket.netSalesCents, locale)}`}
-                      >
-                        <span className="text-[10px] font-mono rf-tabular text-ink-muted truncate max-w-full">
-                          {formatEurCents(bucket.netSalesCents, locale)}
-                        </span>
-                        <div className="w-full max-w-11 flex-1 flex items-end">
-                          <div
-                            className={`w-full rounded-t-[8px] transition-all duration-300 ${
-                              isLatest ? 'bg-brand' : 'bg-[#2a363d]/80 hover:bg-brand/80'
-                            }`}
-                            style={{ height: `${netPct}%` }}
-                          />
-                        </div>
-                        <span className="text-[11px] font-mono text-ink-muted truncate max-w-full">
-                          {bucket.periodKey.slice(-5)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <PeriodBarChart buckets={chartBuckets} locale={locale} />
             )}
           </Card>
         </div>
@@ -780,54 +770,46 @@ export function ReportsView({ staffList }: ReportsViewProps) {
         <div className="lg:col-span-4 flex flex-col min-w-0">
           <Card title={t.reports.chartPaymentTitle} className="flex-1">
             <div className="space-y-5">
-              {/* Cash vs Card Bar */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-ink">{t.sales.methodCash}</span>
-                  <span className="font-mono rf-tabular font-semibold text-ink">
-                    {formatEurCents(report?.paymentBreakdown.cashCents ?? 0, locale)} (
-                    {report?.paymentBreakdown.cashSharePct ?? 0}%)
-                  </span>
-                </div>
-                <div className="h-3 rounded-full bg-surface-subtle border border-line overflow-hidden flex">
-                  <div
-                    className="h-full bg-brand transition-all duration-300"
-                    style={{ width: `${report?.paymentBreakdown.cashSharePct ?? 0}%` }}
-                  />
-                  <div
-                    className="h-full bg-[#2a363d] transition-all duration-300"
-                    style={{ width: `${report?.paymentBreakdown.cardSharePct ?? 0}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-ink">{t.sales.methodCard}</span>
-                  <span className="font-mono rf-tabular font-semibold text-ink">
-                    {formatEurCents(report?.paymentBreakdown.cardCents ?? 0, locale)} (
-                    {report?.paymentBreakdown.cardSharePct ?? 0}%)
-                  </span>
-                </div>
-              </div>
+              <RadialProgressGauge
+                primaryPct={report?.paymentBreakdown.cashSharePct ?? 0}
+                primaryLabel={t.sales.methodCash}
+                secondaryLabel={t.sales.methodCard}
+                primaryFormatted={formatEurCents(report?.paymentBreakdown.cashCents ?? 0, locale)}
+                secondaryFormatted={formatEurCents(report?.paymentBreakdown.cardCents ?? 0, locale)}
+              />
 
               {/* Top Categories Breakdown */}
-              <div className="pt-3 border-t border-line space-y-2.5">
-                <p className="text-xs font-semibold text-ink uppercase tracking-wide">
+              <div className="pt-4 border-t border-line space-y-3">
+                <p className="text-[13px] font-semibold text-ink">
                   {t.reports.chartCategoryTitle}
                 </p>
                 {(report?.categoryPerformance ?? []).slice(0, 5).length === 0 ? (
                   <p className="text-xs text-ink-muted">{t.reports.emptyTableTitle}</p>
                 ) : (
-                  (report?.categoryPerformance ?? []).slice(0, 5).map((cat) => (
-                    <div key={cat.category} className="space-y-1">
+                  (report?.categoryPerformance ?? []).slice(0, 5).map((cat, idx) => (
+                    <div key={cat.category} className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="text-ink truncate">{cat.category}</span>
-                        <span className="font-mono rf-tabular text-ink-muted">
+                        <span className="font-medium text-ink truncate">{cat.category}</span>
+                        <span className="rf-tabular font-medium text-ink-muted">
                           {formatEurCents(cat.netRevenueCents, locale)} · {cat.sharePct}%
                         </span>
                       </div>
                       <div className="h-2 rounded-full bg-surface-subtle overflow-hidden">
-                        <div
-                          className="h-full bg-brand/85 rounded-full"
-                          style={{ width: `${Math.max(4, cat.sharePct)}%` }}
+                        <motion.div
+                          className={`h-full rounded-full ${
+                            idx === 0 ? 'bg-brand' : 'bg-brand/65'
+                          }`}
+                          initial={{ scaleX: 0 }}
+                          animate={{ scaleX: 1 }}
+                          transition={{
+                            duration: 0.6,
+                            delay: 0.08 + idx * 0.05,
+                            ease: RF_EASE,
+                          }}
+                          style={{
+                            width: `${Math.max(4, cat.sharePct)}%`,
+                            transformOrigin: 'left center',
+                          }}
                         />
                       </div>
                     </div>

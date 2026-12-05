@@ -13,11 +13,9 @@ import {
   type SupplierFixtureRow,
 } from '../../lib/fixtures/devFixtures.ts';
 import { Card } from '../../components/ui/Card.tsx';
-import { Button } from '../../components/ui/Button.tsx';
 import { DataTable, type DataTableColumn } from '../../components/ui/DataTable.tsx';
 import { EmptyState } from '../../components/ui/EmptyState.tsx';
 import { FixtureNotice } from '../../components/ui/FixtureNotice.tsx';
-import { ToastNotice } from '../../components/ui/Toast.tsx';
 
 export type ShellModuleKind = 'customers' | 'suppliers' | 'cash' | 'reports';
 
@@ -28,7 +26,6 @@ interface ModuleOverviewViewProps {
 export function ModuleOverviewView({ kind }: ModuleOverviewViewProps) {
   const { locale, t } = useI18n();
   const [search, setSearch] = useState('');
-  const [forceEmpty, setForceEmpty] = useState(false);
 
   const q = search.trim().toLowerCase();
 
@@ -53,26 +50,28 @@ export function ModuleOverviewView({ kind }: ModuleOverviewViewProps) {
     },
   };
 
-  const customerRows = useMemo(() => {
-    if (forceEmpty) return [];
-    return DEV_FIXTURE_CUSTOMERS.filter(
-      (c) => !q || c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q)
-    );
-  }, [forceEmpty, q]);
+  const customerRows = useMemo(
+    () =>
+      DEV_FIXTURE_CUSTOMERS.filter(
+        (c) => !q || c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q)
+      ),
+    [q]
+  );
 
-  const supplierRows = useMemo(() => {
-    if (forceEmpty) return [];
-    return DEV_FIXTURE_SUPPLIERS.filter(
-      (s) =>
-        !q ||
-        s.name.toLowerCase().includes(q) ||
-        s.city.toLowerCase().includes(q) ||
-        s.code.toLowerCase().includes(q)
-    );
-  }, [forceEmpty, q]);
+  const supplierRows = useMemo(
+    () =>
+      DEV_FIXTURE_SUPPLIERS.filter(
+        (s) =>
+          !q ||
+          s.name.toLowerCase().includes(q) ||
+          s.city.toLowerCase().includes(q) ||
+          s.code.toLowerCase().includes(q)
+      ),
+    [q]
+  );
 
-  const cashRows = useMemo(() => (forceEmpty ? [] : DEV_FIXTURE_CASH_SESSIONS), [forceEmpty]);
-  const reportRows = useMemo(() => (forceEmpty ? [] : DEV_FIXTURE_REPORTS), [forceEmpty]);
+  const cashRows = DEV_FIXTURE_CASH_SESSIONS;
+  const reportRows = DEV_FIXTURE_REPORTS;
 
   const customerColumns: Array<DataTableColumn<CustomerFixtureRow>> = [
     {
@@ -223,7 +222,7 @@ export function ModuleOverviewView({ kind }: ModuleOverviewViewProps) {
       header: t.modules.reportsColMetric,
       align: 'right',
       render: (r) => (
-        <span className="font-mono rf-tabular font-semibold text-ink">{r.metricValue}</span>
+        <span className="rf-tabular font-semibold text-ink">{r.metricValue}</span>
       ),
     },
   ];
@@ -233,24 +232,15 @@ export function ModuleOverviewView({ kind }: ModuleOverviewViewProps) {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-ink tracking-tight">{current.title}</h1>
+        <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+          {current.title}
+        </h1>
         <p className="mt-1 text-sm text-ink-muted">{current.subtitle}</p>
       </div>
-
-      <ToastNotice tone="info" message={t.modules.moduleRoadmapNote} />
 
       <FixtureNotice
         label={t.common.devDataLabel}
         description={t.common.devDataDescription}
-        action={
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setForceEmpty((prev) => !prev)}
-          >
-            {forceEmpty ? t.common.showFixtures : t.common.showEmptyState}
-          </Button>
-        }
       />
 
       <Card padded={false}>

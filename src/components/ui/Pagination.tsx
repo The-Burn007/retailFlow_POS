@@ -61,7 +61,7 @@ export function Pagination({
           >
             {prevLabel}
           </Button>
-          <span className="px-2.5 text-xs font-mono rf-tabular text-ink">
+          <span className="px-2.5 text-xs font-semibold rf-tabular text-ink">
             {page} / {totalPages}
           </span>
           <Button

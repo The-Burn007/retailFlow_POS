@@ -10,6 +10,7 @@ import {
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { apiClient } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { Button } from '../../components/ui/Button.tsx';
 import { SelectField, TextField } from '../../components/ui/Input.tsx';
 import { ToastNotice, type NoticeTone } from '../../components/ui/Toast.tsx';
@@ -89,7 +90,10 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
     } catch (error) {
       setLocalNotice({
         tone: 'error',
-        message: error instanceof Error ? error.message : t.auth.authError,
+        message: formatUserError(error, locale, {
+          es: t.auth.authError,
+          en: t.auth.authError,
+        }),
       });
     }
   };
@@ -108,7 +112,10 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
     } catch (error) {
       setLocalNotice({
         tone: 'error',
-        message: error instanceof Error ? error.message : t.auth.authError,
+        message: formatUserError(error, locale, {
+          es: t.auth.authError,
+          en: t.auth.authError,
+        }),
       });
     }
   };
@@ -129,7 +136,7 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
     } catch (error) {
       setLocalNotice({
         tone: 'error',
-        message: error instanceof Error ? error.message : t.auth.authError,
+        message: formatUserError(error, locale),
       });
     } finally {
       setSubmittingReset(false);
@@ -157,7 +164,7 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
     } catch (error) {
       setLocalNotice({
         tone: 'error',
-        message: error instanceof Error ? error.message : t.auth.authError,
+        message: formatUserError(error, locale),
       });
     } finally {
       setSubmittingReset(false);
@@ -166,14 +173,19 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
 
   return (
     <div className="min-h-screen bg-canvas flex flex-col lg:flex-row">
-      {/* Left Brand Panel (Dark Sidebar Aesthetic) */}
-      <div className="bg-sidebar text-[#e5eaee] lg:w-[440px] xl:w-[480px] p-6 sm:p-10 flex flex-col justify-between shrink-0">
-        <div className="flex items-center justify-between gap-4">
+      {/* Left Brand Panel (Official Clay Brown & Soft Butter Retail Identity) */}
+      <div className="bg-surface text-ink border-b lg:border-b-0 lg:border-r border-line lg:w-[440px] xl:w-[480px] p-6 sm:p-10 flex flex-col justify-between shrink-0 relative overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-16 -bottom-16 w-64 h-64 rounded-full bg-highlight/55 blur-3xl"
+        />
+
+        <div className="relative flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-[10px] bg-brand flex items-center justify-center text-white">
+            <div className="w-10 h-10 rounded-[10px] bg-brand flex items-center justify-center text-highlight rf-brand-shadow">
               <Store className="w-5 h-5" aria-hidden="true" />
             </div>
-            <span className="font-heading text-lg font-semibold tracking-tight text-white">
+            <span className="font-heading text-lg font-bold tracking-tight text-ink">
               {t.brand}
             </span>
           </div>
@@ -181,14 +193,16 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
           <div
             role="group"
             aria-label="Language"
-            className="inline-flex items-center p-0.5 rounded-[10px] bg-sidebar-hover border border-sidebar-border"
+            className="inline-flex items-center p-0.5 rounded-[10px] bg-surface-subtle border border-line"
           >
             <button
               type="button"
               onClick={() => setLocale('es')}
               aria-pressed={locale === 'es'}
-              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight-strong ${
-                locale === 'es' ? 'bg-brand text-white' : 'text-[#c2ccd2] hover:text-white'
+              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                locale === 'es'
+                  ? 'bg-highlight text-brand border border-highlight-border font-bold'
+                  : 'text-ink-muted hover:text-ink border border-transparent'
               }`}
             >
               ES
@@ -197,8 +211,10 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
               type="button"
               onClick={() => setLocale('en')}
               aria-pressed={locale === 'en'}
-              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight-strong ${
-                locale === 'en' ? 'bg-brand text-white' : 'text-[#c2ccd2] hover:text-white'
+              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                locale === 'en'
+                  ? 'bg-highlight text-brand border border-highlight-border font-bold'
+                  : 'text-ink-muted hover:text-ink border border-transparent'
               }`}
             >
               EN
@@ -206,24 +222,20 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
           </div>
         </div>
 
-        <div className="my-10 lg:my-0 space-y-4">
-          <h1 className="font-heading text-2xl sm:text-3xl font-semibold text-white leading-tight">
+        <div className="relative my-10 lg:my-0 space-y-4">
+          <h1 className="font-heading text-2xl sm:text-[30px] font-bold text-ink tracking-tight leading-tight">
             {requiresOwnerSetup ? t.login.ownerSetupTitle : t.login.title}
           </h1>
-          <p className="text-sm text-[#c2ccd2] leading-relaxed">
+          <p className="text-sm sm:text-[15px] text-ink-muted leading-relaxed">
             {requiresOwnerSetup ? t.login.ownerSetupSubtitle : t.login.subtitle}
           </p>
         </div>
 
-        <div className="pt-6 border-t border-sidebar-border text-xs text-[#9aa7b0] space-y-2">
-          <div className="flex items-start gap-2">
-            <ShieldCheck
-              className="w-4 h-4 text-highlight-strong shrink-0 mt-0.5"
-              aria-hidden="true"
-            />
-            <p className="leading-relaxed">{t.login.securityNote}</p>
+        <div className="relative rounded-[12px] bg-highlight-soft border border-highlight-border p-4 text-xs text-highlight-ink">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-brand shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="leading-relaxed font-medium">{t.login.securityNote}</p>
           </div>
-          <p className="rf-tabular">{t.login.scopeLine}</p>
         </div>
       </div>
 
@@ -247,7 +259,14 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
           ) : authError ? (
             <ToastNotice
               tone="error"
-              message={authError === 'auth_failed' ? t.auth.authError : authError}
+              message={
+                authError === 'auth_failed'
+                  ? t.auth.authError
+                  : formatUserError(new Error(authError), locale, {
+                      es: t.auth.authError,
+                      en: t.auth.authError,
+                    })
+              }
               onDismiss={clearAuthNotices}
             />
           ) : null}
@@ -255,10 +274,8 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
           {requiresOwnerSetup ? (
             <div className="space-y-5">
               <div className="space-y-1.5">
-                <p className="text-xs font-semibold uppercase tracking-wide text-brand">
-                  {t.login.ownerSetupBadge}
-                </p>
-                <h2 className="font-heading text-xl font-semibold text-ink">
+                <p className="text-xs font-semibold text-brand">{t.login.ownerSetupBadge}</p>
+                <h2 className="font-heading text-xl font-bold text-ink tracking-tight">
                   {t.login.ownerSetupTitle}
                 </h2>
                 <p className="text-sm text-ink-muted leading-relaxed">
@@ -518,7 +535,7 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
               {canReturnToWorkspace ? t.login.backToWorkspace : t.login.continuePreview}
             </Button>
 
-            <div className="rounded-[10px] bg-highlight border border-highlight-border px-4 py-3 text-xs text-highlight-ink leading-relaxed">
+            <div className="rounded-[10px] bg-surface-subtle border border-ink/[0.06] px-4 py-3 text-xs text-ink-muted leading-relaxed">
               {t.common.noTaxNote}
             </div>
           </div>

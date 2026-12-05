@@ -14,10 +14,12 @@ describe('RetailFlow POS design system tokens', () => {
     expect(designTokens.layout.minTouchTargetPx).toBeGreaterThanOrEqual(44);
   });
 
-  it('defines compact dark sidebar, warm neutral canvas, orange brand, and soft yellow highlight', () => {
-    expect(designTokens.colors.sidebar).toBe('#182024');
-    expect(designTokens.colors.canvas).toBe('#F6F5F1');
-    expect(designTokens.colors.brand).toBe('#D4570D');
-    expect(designTokens.colors.highlight).toBe('#FEF5D4');
+  it('defines Clay Brown (#6B352A) primary brand, Soft Butter (#FFF1A6) complementary brand, and warm ivory canvas', () => {
+    expect(designTokens.colors.brand).toBe('#6B352A');
+    expect(designTokens.colors.brandAction).toBe('#6B352A');
+    expect(designTokens.colors.highlight).toBe('#FFF1A6');
+    expect(designTokens.colors.accentSoft).toBe('#FFF1A6');
+    expect(designTokens.colors.canvas).toBe('#FAF8F4');
+    expect(designTokens.colors.ink).toBe('#231917');
   });
 });

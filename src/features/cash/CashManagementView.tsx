@@ -14,6 +14,7 @@ import {
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { apiClient } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { formatDateTime, formatEurCents, parseEurToCents } from '../../shared/format.ts';
 import type { CashShiftRecord, StaffMember, TerminalRecord } from '../../shared/types.ts';
 import { Card } from '../../components/ui/Card.tsx';
@@ -110,7 +111,10 @@ export function CashManagementView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to load cash shifts.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudieron cargar los turnos de caja.',
+            en: 'Could not load cash shifts.',
+          }),
         });
       }
     } finally {
@@ -171,7 +175,10 @@ export function CashManagementView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to open cash shift.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo abrir el turno de caja.',
+            en: 'Could not open the cash shift.',
+          }),
         });
       }
     } finally {
@@ -209,7 +216,10 @@ export function CashManagementView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to record movement.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo registrar el movimiento.',
+            en: 'Could not record the movement.',
+          }),
         });
       }
     } finally {
@@ -244,7 +254,10 @@ export function CashManagementView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to close cash shift.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo cerrar el turno de caja.',
+            en: 'Could not close the cash shift.',
+          }),
         });
       }
     } finally {
@@ -263,7 +276,10 @@ export function CashManagementView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to export CSV.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo exportar el archivo CSV.',
+            en: 'Could not export the CSV file.',
+          }),
         });
       }
     }
@@ -397,7 +413,9 @@ export function CashManagementView({
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.cash.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.cash.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.cash.subtitle}</p>
         </div>
         {isAuthenticated ? (
@@ -460,7 +478,7 @@ export function CashManagementView({
           label={t.cash.breakdownCashSales}
           value={formatEurCents(summaryKpis.totalCashSalesOpen, locale)}
           icon={<Calculator className="w-5 h-5" />}
-          tone="highlight"
+          tone="accent"
         />
         <KpiCard
           label={t.cash.historyTitle}
@@ -524,49 +542,49 @@ export function CashManagementView({
         >
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
             <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
-              <p className="text-[11px] font-medium text-ink-muted">{t.cash.breakdownOpening}</p>
-              <p className="mt-1 text-base font-semibold font-mono rf-tabular text-ink">
+              <p className="text-xs font-medium text-ink-muted">{t.cash.breakdownOpening}</p>
+              <p className="mt-1 text-lg font-bold rf-tabular text-ink">
                 {formatEurCents(primaryOpenShift.openingBalanceCents, locale)}
               </p>
             </div>
-            <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
-              <p className="text-[11px] font-medium text-ink-muted">{t.cash.breakdownCashSales}</p>
-              <p className="mt-1 text-base font-semibold font-mono rf-tabular text-status-ok">
+            <div className="rounded-[10px] border border-accent-border/70 bg-accent-soft/50 p-3.5">
+              <p className="text-xs font-medium text-accent-ink">{t.cash.breakdownCashSales}</p>
+              <p className="mt-1 text-lg font-bold rf-tabular text-accent-ink">
                 +{formatEurCents(primaryOpenShift.cashSalesCents, locale)}
               </p>
             </div>
             <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
-              <p className="text-[11px] font-medium text-ink-muted">{t.cash.breakdownDeposits}</p>
-              <p className="mt-1 text-base font-semibold font-mono rf-tabular text-status-ok">
+              <p className="text-xs font-medium text-ink-muted">{t.cash.breakdownDeposits}</p>
+              <p className="mt-1 text-lg font-bold rf-tabular text-accent-ink">
                 +{formatEurCents(primaryOpenShift.cashDepositsCents, locale)}
               </p>
             </div>
             <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
-              <p className="text-[11px] font-medium text-ink-muted">
+              <p className="text-xs font-medium text-ink-muted">
                 {t.cash.breakdownWithdrawals}
               </p>
-              <p className="mt-1 text-base font-semibold font-mono rf-tabular text-status-warn">
+              <p className="mt-1 text-lg font-bold rf-tabular text-status-warn">
                 −{formatEurCents(primaryOpenShift.cashWithdrawalsCents, locale)}
               </p>
             </div>
             <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
-              <p className="text-[11px] font-medium text-ink-muted">
+              <p className="text-xs font-medium text-ink-muted">
                 {t.cash.breakdownCashRefunds}
               </p>
-              <p className="mt-1 text-base font-semibold font-mono rf-tabular text-status-danger">
+              <p className="mt-1 text-lg font-bold rf-tabular text-status-danger">
                 −{formatEurCents(primaryOpenShift.cashRefundsCents, locale)}
               </p>
             </div>
-            <div className="rounded-[10px] border border-brand/40 bg-brand/5 p-3.5">
-              <p className="text-[11px] font-semibold text-brand">{t.cash.breakdownExpected}</p>
-              <p className="mt-1 text-base font-bold font-mono rf-tabular text-ink">
+            <div className="rounded-[10px] border border-brand-border bg-brand-soft/60 p-3.5">
+              <p className="text-xs font-semibold text-brand">{t.cash.breakdownExpected}</p>
+              <p className="mt-1 text-lg font-bold rf-tabular text-ink">
                 {formatEurCents(primaryOpenShift.expectedClosingCents, locale)}
               </p>
             </div>
           </div>
 
           <div className="mt-5">
-            <h3 className="text-xs font-semibold text-ink uppercase tracking-wide mb-2">
+            <h3 className="text-[13px] font-semibold text-ink mb-2">
               {t.cash.movementsTitle}
             </h3>
             {primaryOpenShift.movements.length === 0 ? (
@@ -867,7 +885,7 @@ export function CashManagementView({
             </div>
 
             <div>
-              <h3 className="font-semibold text-ink uppercase tracking-wide mb-2">
+              <h3 className="text-[13px] font-semibold text-ink mb-2">
                 {t.cash.movementsTitle}
               </h3>
               {inspectShift.movements.length === 0 ? (
@@ -880,7 +898,13 @@ export function CashManagementView({
                       className="px-3.5 py-2.5 flex items-center justify-between gap-2"
                     >
                       <div>
-                        <span className="font-semibold text-ink">{mov.movementType}</span>
+                        <span className="font-semibold text-ink">
+                          {mov.movementType === 'deposit'
+                            ? t.cash.movementTypeDeposit
+                            : mov.movementType === 'withdrawal'
+                              ? t.cash.movementTypeWithdrawal
+                              : t.cash.movementTypeRefund}
+                        </span>
                         <span className="ml-2 text-ink-muted">{mov.reason}</span>
                       </div>
                       <span

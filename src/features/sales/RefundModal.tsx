@@ -3,6 +3,7 @@ import { Minus, Plus, RotateCcw, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { apiClient } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { formatEurCents } from '../../shared/format.ts';
 import type { RefundMethod, RefundRecord, SaleRecord } from '../../shared/types.ts';
 import { Modal } from '../../components/ui/Modal.tsx';
@@ -155,7 +156,12 @@ export function RefundModal({ open, sale, onClose, onRefundCreated }: RefundModa
       onClose();
     } catch (error) {
       if (!handleApiAuthError(error)) {
-        setErrorMsg(error instanceof Error ? error.message : 'Unable to process refund.');
+        setErrorMsg(
+          formatUserError(error, locale, {
+            es: 'No se pudo procesar la devolución.',
+            en: 'Could not process the refund.',
+          })
+        );
       }
     } finally {
       setSubmitting(false);

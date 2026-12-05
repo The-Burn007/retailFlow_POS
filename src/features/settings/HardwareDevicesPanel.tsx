@@ -19,6 +19,7 @@ import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { useOffline } from '../../lib/offline/OfflineContext.tsx';
 import { indexedDbStorageAdapter } from '../../lib/offline/indexeddb-adapter.ts';
 import { apiClient, ApiError } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { hasPermission } from '../../shared/permissions.ts';
 import type { TerminalRecord } from '../../shared/types.ts';
 import type {
@@ -228,14 +229,14 @@ export function HardwareDevicesPanel() {
         setLastScanEvent(ev);
         setNotice({
           tone: 'success',
-          message: `${t.pos.scannerRapidCaptured}: ${ev.normalizedValue} (${ev.validation.format})`,
+          message: `${t.pos.scannerRapidCaptured}: ${ev.normalizedValue}`,
         });
       },
       onInvalidScan: (ev) => {
         setLastScanEvent(ev);
         setNotice({
           tone: 'error',
-          message: `${t.pos.scannerInvalidFormat} (${ev.validation.reason ?? ev.rawValue})`,
+          message: t.pos.scannerInvalidFormat,
         });
       },
     });
@@ -297,14 +298,14 @@ export function HardwareDevicesPanel() {
         setLastScanEvent(ev);
         setNotice({
           tone: 'success',
-          message: `[${t.hardware.badgeSimulated}] ${ev.normalizedValue} (${ev.validation.format})`,
+          message: `[${t.hardware.badgeSimulated}] ${ev.normalizedValue}`,
         });
       },
       onInvalidScan: (ev) => {
         setLastScanEvent(ev);
         setNotice({
           tone: 'error',
-          message: `[${t.hardware.badgeSimulated}] ${ev.validation.reason ?? t.pos.scannerInvalidFormat}`,
+          message: `[${t.hardware.badgeSimulated}] ${t.pos.scannerInvalidFormat}`,
         });
       },
     });
@@ -338,17 +339,17 @@ export function HardwareDevicesPanel() {
       setLastPrintResult(result);
       setNotice({
         tone: 'success',
-        message: `${t.sales.printSuccessEscPos} (${result.jobId}, ${result.bytesWritten} B)`,
+        message: t.sales.printSuccessEscPos,
       });
     } catch (error) {
       if (!handleApiAuthError(error)) {
-        const msg =
-          error instanceof ApiError
-            ? `${error.message}${error.code ? ` (${error.code})` : ''}`
-            : error instanceof Error
-              ? error.message
-              : t.sales.printErrorTitle;
-        setNotice({ tone: 'error', message: msg });
+        setNotice({
+          tone: 'error',
+          message: formatUserError(error, locale, {
+            es: t.sales.printErrorTitle,
+            en: t.sales.printErrorTitle,
+          }),
+        });
       }
     } finally {
       setBusyAction(false);
@@ -403,7 +404,7 @@ export function HardwareDevicesPanel() {
     const res = await browserAdapter.printReceipt(doc);
     setLastPrintResult(res);
     if (!res.ok) {
-      setNotice({ tone: 'error', message: res.errorMessage ?? t.sales.printErrorTitle });
+      setNotice({ tone: 'error', message: t.sales.printErrorTitle });
     }
   };
 
@@ -424,15 +425,27 @@ export function HardwareDevicesPanel() {
       }
       const refreshed = await apiClient.getCashDrawerStatus(token);
       setDrawerHistory(refreshed.history);
+      const nextStateText =
+        result.drawerState === 'open_simulated'
+          ? t.hardware.drawerStateOpenSim
+          : result.drawerState === 'closed'
+            ? t.hardware.drawerStateClosed
+            : t.hardware.drawerStateUnknown;
       setNotice({
         tone: 'success',
-        message: `${command} OK${result.pulseBytesHex ? ` (${result.pulseBytesHex})` : ''} · ${result.drawerState ?? 'unknown'}`,
+        message:
+          command === 'open_pulse'
+            ? t.pos.cashDrawerOpenedOk
+            : `${t.hardware.drawerStateLabel}: ${nextStateText}`,
       });
     } catch (error) {
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : t.pos.cashDrawerUnsupported,
+          message: formatUserError(error, locale, {
+            es: t.pos.cashDrawerUnsupported,
+            en: t.pos.cashDrawerUnsupported,
+          }),
         });
       }
     } finally {
@@ -444,7 +457,13 @@ export function HardwareDevicesPanel() {
     if (!serverControlsAvailable || isProdClient || busyAction) return;
     const amountCents = parseEurToCents(simAmountRaw) ?? 1500;
     if (amountCents <= 0) {
-      setNotice({ tone: 'error', message: 'Enter a valid EUR amount greater than 0.00.' });
+      setNotice({
+        tone: 'error',
+        message:
+          locale === 'es'
+            ? 'Introduce un importe válido mayor que 0,00 €.'
+            : 'Enter a valid amount greater than €0.00.',
+      });
       return;
     }
     setBusyAction(true);
@@ -467,14 +486,16 @@ export function HardwareDevicesPanel() {
             : result.status === 'declined' || result.status === 'cancelled'
               ? 'error'
               : 'info',
-        message: `[${t.hardware.badgeSimulated}] ${result.status.toUpperCase()} · ${result.providerReference}`,
+        message: `[${t.hardware.badgeSimulated}] ${t.pos[`paymentStatus_${result.status}`]} · ${result.providerReference}`,
       });
     } catch (error) {
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message:
-            error instanceof Error ? error.message : 'Unable to run payment terminal simulation.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo completar la prueba de cobro.',
+            en: 'Could not run the test payment.',
+          }),
         });
       }
     } finally {
@@ -503,13 +524,16 @@ export function HardwareDevicesPanel() {
       setLastPaymentSim(result);
       setNotice({
         tone: result.status === 'approved' ? 'success' : 'info',
-        message: `${action} -> ${result.status.toUpperCase()} (${result.providerReference})`,
+        message: `${t.pos[`paymentStatus_${result.status}`]} (${result.providerReference})`,
       });
     } catch (error) {
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to query simulated payment.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo comprobar el pago de prueba.',
+            en: 'Could not check the test payment.',
+          }),
         });
       }
     } finally {
@@ -609,29 +633,29 @@ export function HardwareDevicesPanel() {
 
       {/* Summary Status KPI Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-[12px] border border-line bg-surface p-4">
+        <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
           <p className="text-xs text-ink-muted font-medium">{t.hardware.summarySimulated}</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono rf-tabular text-brand">
+          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-brand">
             {summary.simulatedCount}
           </p>
         </div>
-        <div className="rounded-[12px] border border-line bg-surface p-4">
+        <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
           <p className="text-xs text-ink-muted font-medium">
             {t.hardware.summaryPhysicalConnected}
           </p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono rf-tabular text-ink">
+          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-accent-ink">
             {summary.physicallyConnectedCount}
           </p>
         </div>
-        <div className="rounded-[12px] border border-line bg-surface p-4">
+        <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
           <p className="text-xs text-ink-muted font-medium">{t.hardware.summaryPhysicalTested}</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono rf-tabular text-ink">
+          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-ink">
             {summary.physicallyTestedCount}
           </p>
         </div>
-        <div className="rounded-[12px] border border-line bg-surface p-4">
+        <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
           <p className="text-xs text-ink-muted font-medium">{t.hardware.summaryAwaitingHardware}</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono rf-tabular text-status-warn">
+          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-status-warn">
             {summary.awaitingPhysicalHardwareCount}
           </p>
         </div>
@@ -661,7 +685,6 @@ export function HardwareDevicesPanel() {
                   <tr key={device.deviceId} className="hover:bg-surface-subtle/60">
                     <td className="py-3 px-4">
                       <p className="font-semibold text-ink">{device.label}</p>
-                      <p className="font-mono text-[11px] text-ink-muted">{device.deviceId}</p>
                     </td>
                     <td className="py-3 px-4 text-ink-muted whitespace-nowrap">
                       {kindLabel(device.kind)}
@@ -697,7 +720,7 @@ export function HardwareDevicesPanel() {
                           : t.hardware.physicalNo}
                       </span>
                     </td>
-                    <td className="py-3 px-4 whitespace-nowrap font-mono">
+                    <td className="py-3 px-4 whitespace-nowrap">
                       <span
                         className={
                           device.status === 'ready'
@@ -705,7 +728,13 @@ export function HardwareDevicesPanel() {
                             : 'text-status-warn font-semibold'
                         }
                       >
-                        {device.status}
+                        {device.status === 'ready'
+                          ? locale === 'es'
+                            ? 'Listo'
+                            : 'Ready'
+                          : locale === 'es'
+                            ? 'No conectado'
+                            : 'Not connected'}
                       </span>
                     </td>
                   </tr>
@@ -786,17 +815,20 @@ export function HardwareDevicesPanel() {
               <div className="rounded-[10px] border border-line bg-surface-subtle p-3 text-xs space-y-1">
                 <p className="font-semibold text-ink">{t.hardware.scannerLastEventLabel}</p>
                 {lastScanEvent ? (
-                  <div className="font-mono text-[11px] text-ink-muted space-y-0.5">
+                  <div className="text-[11px] text-ink-muted space-y-0.5">
                     <p>
-                      Value:{' '}
-                      <strong className="text-ink">
+                      {locale === 'es' ? 'Código: ' : 'Code: '}
+                      <strong className="font-mono text-ink">
                         {lastScanEvent.normalizedValue || lastScanEvent.rawValue}
                       </strong>{' '}
-                      · {lastScanEvent.validation.format} (
-                      {lastScanEvent.validation.valid ? 'VALID' : lastScanEvent.validation.errorCode})
-                    </p>
-                    <p>
-                      Source: {lastScanEvent.source} · {lastScanEvent.avgKeystrokeIntervalMs}ms/key
+                      ·{' '}
+                      {lastScanEvent.validation.valid
+                        ? locale === 'es'
+                          ? 'Válido'
+                          : 'Valid'
+                        : locale === 'es'
+                          ? 'No válido'
+                          : 'Invalid'}
                     </p>
                   </div>
                 ) : (
@@ -867,14 +899,23 @@ export function HardwareDevicesPanel() {
               <div className="rounded-[10px] border border-line bg-surface-subtle p-3 text-xs space-y-2">
                 <p className="font-semibold text-ink">{t.hardware.drawerHistoryLabel}</p>
                 {drawerHistory.length > 0 ? (
-                  <ul className="divide-y divide-line font-mono text-[11px] text-ink-muted">
+                  <ul className="divide-y divide-line text-[11px] text-ink-muted">
                     {drawerHistory.slice(0, 5).map((cmd) => (
                       <li key={cmd.commandId} className="py-1.5 flex items-center justify-between gap-2">
-                        <span className="truncate">
-                          <strong className="text-ink">{cmd.command}</strong>
-                          {cmd.pulseBytesHex ? ` [${cmd.pulseBytesHex}]` : ''}
+                        <span className="truncate font-medium text-ink">
+                          {cmd.command === 'open_pulse'
+                            ? locale === 'es'
+                              ? 'Apertura del cajón'
+                              : 'Drawer opened'
+                            : cmd.command === 'close_simulated'
+                              ? locale === 'es'
+                                ? 'Cierre (prueba)'
+                                : 'Drawer closed (test)'
+                              : locale === 'es'
+                                ? 'Consulta de estado'
+                                : 'Status check'}
                         </span>
-                        <span className="shrink-0">{cmd.mode}</span>
+                        <span className="shrink-0">{modeLabel(cmd.mode)}</span>
                       </li>
                     ))}
                   </ul>
@@ -916,13 +957,13 @@ export function HardwareDevicesPanel() {
             </dl>
 
             {missingDeps.length > 0 ? (
-              <div className="mt-4 pt-3 border-t border-line space-y-2">
+              <div className="mt-4 pt-3 border-t border-line space-y-1.5">
                 <p className="text-xs font-semibold text-ink">{t.hardware.missingDepsTitle}</p>
-                <ul className="space-y-1.5 text-xs text-ink-muted list-disc pl-4">
-                  {missingDeps.map((dep) => (
-                    <li key={dep}>{dep}</li>
-                  ))}
-                </ul>
+                <p className="text-xs text-ink-muted leading-relaxed">
+                  {locale === 'es'
+                    ? 'Para conectar una impresora térmica o un cajón portamonedas físico, usa la aplicación de escritorio en un ordenador con el dispositivo conectado.'
+                    : 'To connect a physical receipt printer or cash drawer, run the desktop app on a computer with the device connected.'}
+                </p>
               </div>
             ) : null}
 
@@ -972,14 +1013,13 @@ export function HardwareDevicesPanel() {
                             selectedPrinter.available ? 'text-status-ok' : 'text-status-warn'
                           }`}
                         >
-                          {modeLabel(selectedPrinter.mode)} · {selectedPrinter.status}
+                          {modeLabel(selectedPrinter.mode)}
                         </span>
                       </div>
-                      <p className="text-ink-muted leading-snug">{selectedPrinter.message}</p>
-                      <p className="font-mono text-[11px] text-ink-muted">
-                        ESC/POS: {selectedPrinter.supportsEscPos ? 'Yes' : 'No'} · RJ11 Drawer:{' '}
-                        {selectedPrinter.supportsCashDrawerKick ? 'Supported' : 'Unsupported'} ·
-                        Physical: {selectedPrinter.physicallyConnected ? 'Connected' : 'None'}
+                      <p className="text-[11px] text-ink-muted">
+                        {locale === 'es'
+                          ? `Impresión de tickets: ${selectedPrinter.supportsEscPos ? 'Sí' : 'No'} · Cajón portamonedas: ${selectedPrinter.supportsCashDrawerKick ? 'Compatible' : 'No disponible'} · Conexión física: ${selectedPrinter.physicallyConnected ? 'Conectada' : 'Sin conectar'}`
+                          : `Receipt printing: ${selectedPrinter.supportsEscPos ? 'Yes' : 'No'} · Cash drawer: ${selectedPrinter.supportsCashDrawerKick ? 'Supported' : 'Unavailable'} · Physical device: ${selectedPrinter.physicallyConnected ? 'Connected' : 'Not connected'}`}
                       </p>
                     </div>
                   ) : null}
@@ -1034,25 +1074,13 @@ export function HardwareDevicesPanel() {
                   ) : null}
 
                   {lastPrintResult?.escPosPreviewText ? (
-                    <div className="space-y-3">
-                      <div className="space-y-1.5">
-                        <p className="text-xs font-semibold text-ink">
-                          {t.hardware.printerPreviewLabel} ({lastPrintResult.bytesWritten} B)
-                        </p>
-                        <pre className="rounded-[10px] border border-line bg-sidebar text-white p-3.5 text-[11px] font-mono overflow-x-auto leading-snug">
-                          {lastPrintResult.escPosPreviewText}
-                        </pre>
-                      </div>
-                      {lastPrintResult.escPosBytesHex ? (
-                        <div className="space-y-1">
-                          <p className="text-[11px] font-semibold text-ink-muted">
-                            {t.hardware.printerEscPosHexLabel}
-                          </p>
-                          <div className="rounded-[10px] border border-line bg-surface-subtle p-2.5 font-mono text-[10px] text-ink-muted break-all leading-relaxed">
-                            {lastPrintResult.escPosBytesHex}
-                          </div>
-                        </div>
-                      ) : null}
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-semibold text-ink">
+                        {t.hardware.printerPreviewLabel}
+                      </p>
+                      <pre className="rounded-[10px] border border-line bg-sidebar text-white p-3.5 text-[11px] font-mono overflow-x-auto leading-snug">
+                        {lastPrintResult.escPosPreviewText}
+                      </pre>
                     </div>
                   ) : null}
                 </>
@@ -1081,7 +1109,7 @@ export function HardwareDevicesPanel() {
                   <CreditCard className="w-4 h-4 text-brand shrink-0" aria-hidden="true" />
                   <span className="font-semibold text-ink truncate">
                     {snapshot?.paymentTerminal.providerName ??
-                      'External Bank Terminal (Generic Interface)'}
+                      (locale === 'es' ? 'Datáfono externo' : 'External card terminal')}
                   </span>
                 </div>
                 <span className="font-semibold text-status-warn shrink-0">
@@ -1106,8 +1134,9 @@ export function HardwareDevicesPanel() {
               <div className="rounded-[10px] border border-status-warn/35 bg-status-warn-bg p-3 text-status-warn space-y-1">
                 <p className="font-semibold">{t.hardware.paymentDisclaimerTitle}</p>
                 <p className="leading-relaxed">
-                  {snapshot?.paymentTerminal.bankDependencyNotice ??
-                    'Physical bank terminal hardware, acquirer selection, and official SDK have not been supplied yet. All card tests below execute on the development simulator.'}
+                  {locale === 'es'
+                    ? 'Todavía no hay un datáfono físico conectado a esta caja. Las pruebas de abajo se ejecutan en modo de prueba.'
+                    : 'No physical card terminal is connected to this register yet. The tests below run in test mode.'}
                 </p>
               </div>
 
@@ -1175,9 +1204,9 @@ export function HardwareDevicesPanel() {
                     <p className="font-semibold text-ink">{t.hardware.paymentSimLastResult}</p>
                     {lastPaymentSim ? (
                       <div className="space-y-2">
-                        <div className="font-mono text-[11px] text-ink-muted space-y-0.5">
+                        <div className="text-[11px] text-ink-muted space-y-0.5">
                           <p>
-                            Status:{' '}
+                            {locale === 'es' ? 'Estado: ' : 'Status: '}
                             <strong
                               className={
                                 lastPaymentSim.status === 'approved'
@@ -1185,20 +1214,24 @@ export function HardwareDevicesPanel() {
                                   : lastPaymentSim.status === 'unknown' ||
                                       lastPaymentSim.status === 'pending'
                                     ? 'text-status-warn'
-                                    : 'text-status-err'
+                                    : 'text-status-danger'
                               }
                             >
-                              {lastPaymentSim.status.toUpperCase()}
+                              {t.pos[`paymentStatus_${lastPaymentSim.status}`]}
                             </strong>{' '}
-                            · {formatEurCents(lastPaymentSim.amountCents, locale)} ·{' '}
+                            · <span className="font-mono rf-tabular">{formatEurCents(lastPaymentSim.amountCents, locale)}</span> ·{' '}
                             {t.hardware.badgeSimulated}
                           </p>
                           <p>
-                            Ref: <strong className="text-ink">{lastPaymentSim.providerReference}</strong> ·
-                            Key: {lastPaymentSim.idempotencyKey}
+                            {t.sales.receiptRefLabel}:{' '}
+                            <strong className="font-mono text-ink">
+                              {lastPaymentSim.providerReference}
+                            </strong>
                           </p>
                           {lastPaymentSim.failureReason ? (
-                            <p className="text-ink">{lastPaymentSim.failureReason}</p>
+                            <p className="text-ink">
+                              {formatUserError(new Error(lastPaymentSim.failureReason), locale)}
+                            </p>
                           ) : null}
                         </div>
 

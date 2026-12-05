@@ -23,6 +23,7 @@ import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { useOffline } from '../../lib/offline/OfflineContext.tsx';
 import { apiClient } from '../../lib/api.ts';
 import { DEV_FIXTURE_PRODUCTS } from '../../lib/fixtures/devFixtures.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { formatEurCents } from '../../shared/format.ts';
 import type {
   ProductRecord,
@@ -68,7 +69,6 @@ export function InventoryView({
   const [filter, setFilter] = useState<StockFilter>('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [forceEmpty, setForceEmpty] = useState(false);
 
   // Live server data
   const [valuation, setValuation] = useState<StockValuationSummary | null>(null);
@@ -102,11 +102,7 @@ export function InventoryView({
   const [notice, setNotice] = useState<{ tone: NoticeTone; message: string } | null>(null);
 
   const hasLiveProducts = products.length > 0;
-  const sourceProducts = forceEmpty
-    ? []
-    : hasLiveProducts
-      ? products
-      : DEV_FIXTURE_PRODUCTS;
+  const sourceProducts = hasLiveProducts ? products : DEV_FIXTURE_PRODUCTS;
 
   const loadInventoryMeta = useCallback(async () => {
     if (!canManageInventory) return;
@@ -230,7 +226,7 @@ export function InventoryView({
 
     const productIdNum = Number.parseInt(movProductId, 10);
     if (!Number.isFinite(productIdNum) || productIdNum <= 0) {
-      setMovError('Select a product.');
+      setMovError(locale === 'es' ? 'Selecciona un producto.' : 'Select a product.');
       return;
     }
 
@@ -253,7 +249,12 @@ export function InventoryView({
       setMovementModalOpen(false);
     } catch (err) {
       if (!handleApiAuthError(err)) {
-        setMovError(err instanceof Error ? err.message : 'Unable to record stock movement.');
+        setMovError(
+          formatUserError(err, locale, {
+            es: 'No se pudo registrar el movimiento de stock.',
+            en: 'Could not record the stock movement.',
+          })
+        );
       }
     } finally {
       setMovBusy(false);
@@ -283,7 +284,9 @@ export function InventoryView({
       countedQuantity: Math.max(0, Number.parseInt(countedMap[p.id] ?? String(p.stockQuantity), 10) || 0),
     }));
     if (items.length === 0) {
-      setCountError('No products available to count.');
+      setCountError(
+        locale === 'es' ? 'No hay productos disponibles para contar.' : 'No products available to count.'
+      );
       return;
     }
 
@@ -302,7 +305,12 @@ export function InventoryView({
       setCountModalOpen(false);
     } catch (err) {
       if (!handleApiAuthError(err)) {
-        setCountError(err instanceof Error ? err.message : 'Unable to save stock count.');
+        setCountError(
+          formatUserError(err, locale, {
+            es: 'No se pudo guardar el recuento de inventario.',
+            en: 'Could not save the stock count.',
+          })
+        );
       }
     } finally {
       setCountBusy(false);
@@ -579,7 +587,9 @@ export function InventoryView({
     <div className="space-y-6 max-w-full overflow-x-hidden">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.inventory.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.inventory.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.inventory.subtitle}</p>
         </div>
 
@@ -621,15 +631,6 @@ export function InventoryView({
         <FixtureNotice
           label={t.common.devDataLabel}
           description={t.common.devDataDescription}
-          action={
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setForceEmpty((prev) => !prev)}
-            >
-              {forceEmpty ? t.common.showFixtures : t.common.showEmptyState}
-            </Button>
-          }
         />
       )}
 
@@ -847,7 +848,7 @@ export function InventoryView({
               prevLabel={t.catalog.paginationPrev}
               nextLabel={t.catalog.paginationNext}
               rowsPerPageLabel={t.catalog.paginationRows}
-              summaryText={`${movementsTotal} total`}
+              summaryText={`${movementsTotal}`}
             />
           </div>
         </Card>

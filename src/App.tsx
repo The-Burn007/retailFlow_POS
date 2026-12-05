@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, MotionConfig } from 'motion/react';
 import { I18nProvider, useI18n } from './lib/i18n/I18nContext.tsx';
 import { AuthProvider, useAuth } from './lib/auth/AuthContext.tsx';
 import { OfflineProvider, useOffline } from './lib/offline/OfflineContext.tsx';
 import { apiClient } from './lib/api.ts';
+import { formatUserError } from './lib/errors.ts';
 import { indexedDbStorageAdapter } from './lib/offline/indexeddb-adapter.ts';
 import type { Permission } from './shared/permissions.ts';
 import type {
@@ -17,6 +19,7 @@ import { Sidebar, type NavSection } from './components/layout/Sidebar.tsx';
 import { TopBar } from './components/layout/TopBar.tsx';
 import { ToastNotice } from './components/ui/Toast.tsx';
 import { PermissionDeniedState } from './components/ui/PermissionDeniedState.tsx';
+import { PageTransition } from './components/ui/MotionPrimitives.tsx';
 import { LoginView } from './features/auth/LoginView.tsx';
 import { DashboardView } from './features/dashboard/DashboardView.tsx';
 import { CatalogView } from './features/catalog/CatalogView.tsx';
@@ -48,7 +51,7 @@ const SECTION_REQUIRED_PERMISSION: Partial<Record<NavSection, Permission>> = {
 };
 
 function RetailFlowShell() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const {
     isAuthenticated,
     staff,
@@ -150,13 +153,16 @@ function RetailFlowShell() {
     } catch (error) {
       if (!handleApiAuthError(error)) {
         setDataError(
-          error instanceof Error ? error.message : 'Unable to refresh shop data.'
+          formatUserError(error, locale, {
+            es: 'No se pudieron actualizar los datos de la tienda. Inténtalo de nuevo.',
+            en: 'Unable to refresh shop data. Please try again.',
+          })
         );
       }
     } finally {
       setLoadingData(false);
     }
-  }, [can, getToken, handleApiAuthError, isAuthenticated, isOnline, passwordChangeRequired]);
+  }, [can, getToken, handleApiAuthError, isAuthenticated, isOnline, locale, passwordChangeRequired]);
 
   useEffect(() => {
     void loadWorkspaceData();
@@ -274,6 +280,7 @@ function RetailFlowShell() {
       <div className="flex-1 min-w-0 flex flex-col">
         <TopBar
           activeSection={activeSection}
+          shopName={shop?.name ?? 'RetailFlow Shop'}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onQuickAddProduct={handleQuickAddProduct}
           onOpenPos={() => setActiveSection('pos')}
@@ -291,7 +298,14 @@ function RetailFlowShell() {
           {authError ? (
             <ToastNotice
               tone="error"
-              message={authError === 'auth_failed' ? t.auth.authError : authError}
+              message={
+                authError === 'auth_failed'
+                  ? t.auth.authError
+                  : formatUserError(new Error(authError), locale, {
+                      es: t.auth.authError,
+                      en: t.auth.authError,
+                    })
+              }
             />
           ) : null}
 
@@ -299,105 +313,109 @@ function RetailFlowShell() {
             <ToastNotice tone="info" message={t.auth.mustChangePasswordBanner} />
           ) : null}
 
-          {isSectionDenied ? (
-            <PermissionDeniedState
-              sectionTitle={sectionLabels[activeSection]}
-              currentRole={staff?.role}
-              requiredSummary={t.permissionDenied.defaultRequiredSummary}
-              onReturnToAllowed={() => setActiveSection('pos')}
-              returnLabel={t.permissionDenied.returnToPos}
-            />
-          ) : (
-            <>
-              {activeSection === 'dashboard' && (
-                <DashboardView
-                  summary={dashboardSummary}
-                  products={products}
-                  loading={loadingData}
-                  error={dataError}
-                  onRetry={() => void loadWorkspaceData()}
-                  onNavigate={setActiveSection}
-                  onOpenNewProduct={handleQuickAddProduct}
+          <AnimatePresence mode="wait">
+            {isSectionDenied ? (
+              <PageTransition key={`denied-${activeSection}`} sectionKey={`denied-${activeSection}`}>
+                <PermissionDeniedState
+                  sectionTitle={sectionLabels[activeSection]}
+                  currentRole={staff?.role}
+                  requiredSummary={t.permissionDenied.defaultRequiredSummary}
+                  onReturnToAllowed={() => setActiveSection('pos')}
+                  returnLabel={t.permissionDenied.returnToPos}
                 />
-              )}
+              </PageTransition>
+            ) : (
+              <PageTransition key={activeSection} sectionKey={activeSection}>
+                {activeSection === 'dashboard' && (
+                  <DashboardView
+                    summary={dashboardSummary}
+                    products={products}
+                    loading={loadingData}
+                    error={dataError}
+                    onRetry={() => void loadWorkspaceData()}
+                    onNavigate={setActiveSection}
+                    onOpenNewProduct={handleQuickAddProduct}
+                  />
+                )}
 
-              {activeSection === 'pos' && (
-                <PosFoundationView
-                  products={products}
-                  shop={shop}
-                  terminals={terminals}
-                  onRefreshWorkspace={loadWorkspaceData}
-                  onLocalProductsUpdated={setProducts}
-                  onOpenHardwareDiagnostics={handleOpenHardwareDiagnostics}
-                />
-              )}
+                {activeSection === 'pos' && (
+                  <PosFoundationView
+                    products={products}
+                    shop={shop}
+                    terminals={terminals}
+                    onRefreshWorkspace={loadWorkspaceData}
+                    onLocalProductsUpdated={setProducts}
+                    onOpenHardwareDiagnostics={handleOpenHardwareDiagnostics}
+                  />
+                )}
 
-              {activeSection === 'products' && (
-                <CatalogView
-                  products={products}
-                  categories={categories}
-                  suppliers={suppliers}
-                  loading={loadingData}
-                  error={dataError}
-                  onRetry={() => void loadWorkspaceData()}
-                  onProductsChange={setProducts}
-                  onRefreshWorkspace={loadWorkspaceData}
-                  externalCreateTrigger={createProductTrigger}
-                  onConsumeCreateTrigger={() => setCreateProductTrigger(0)}
-                />
-              )}
+                {activeSection === 'products' && (
+                  <CatalogView
+                    products={products}
+                    categories={categories}
+                    suppliers={suppliers}
+                    loading={loadingData}
+                    error={dataError}
+                    onRetry={() => void loadWorkspaceData()}
+                    onProductsChange={setProducts}
+                    onRefreshWorkspace={loadWorkspaceData}
+                    externalCreateTrigger={createProductTrigger}
+                    onConsumeCreateTrigger={() => setCreateProductTrigger(0)}
+                  />
+                )}
 
-              {activeSection === 'inventory' && (
-                <InventoryView
-                  products={products}
-                  loading={loadingData}
-                  onRefreshWorkspace={loadWorkspaceData}
-                />
-              )}
+                {activeSection === 'inventory' && (
+                  <InventoryView
+                    products={products}
+                    loading={loadingData}
+                    onRefreshWorkspace={loadWorkspaceData}
+                  />
+                )}
 
-              {activeSection === 'sales' && (
-                <SalesView
-                  shop={shop}
-                  staffList={staffList}
-                  onRefreshWorkspace={loadWorkspaceData}
-                />
-              )}
+                {activeSection === 'sales' && (
+                  <SalesView
+                    shop={shop}
+                    staffList={staffList}
+                    onRefreshWorkspace={loadWorkspaceData}
+                  />
+                )}
 
-              {activeSection === 'customers' && <ModuleOverviewView kind="customers" />}
-              {activeSection === 'suppliers' && <ModuleOverviewView kind="suppliers" />}
+                {activeSection === 'customers' && <ModuleOverviewView kind="customers" />}
+                {activeSection === 'suppliers' && <ModuleOverviewView kind="suppliers" />}
 
-              {activeSection === 'staff' && (
-                <StaffTerminalsView
-                  staffList={staffList}
-                  terminals={terminals}
-                  onRefresh={loadWorkspaceData}
-                  onOpenLoginScreen={() => setShowLoginScreen(true)}
-                  onReturnToPos={() => setActiveSection('pos')}
-                />
-              )}
+                {activeSection === 'staff' && (
+                  <StaffTerminalsView
+                    staffList={staffList}
+                    terminals={terminals}
+                    onRefresh={loadWorkspaceData}
+                    onOpenLoginScreen={() => setShowLoginScreen(true)}
+                    onReturnToPos={() => setActiveSection('pos')}
+                  />
+                )}
 
-              {activeSection === 'cash' && (
-                <CashManagementView
-                  terminals={terminals}
-                  staffList={staffList}
-                  onRefreshWorkspace={loadWorkspaceData}
-                />
-              )}
+                {activeSection === 'cash' && (
+                  <CashManagementView
+                    terminals={terminals}
+                    staffList={staffList}
+                    onRefreshWorkspace={loadWorkspaceData}
+                  />
+                )}
 
-              {activeSection === 'reports' && (
-                <ReportsView staffList={staffList} terminals={terminals} />
-              )}
+                {activeSection === 'reports' && (
+                  <ReportsView staffList={staffList} terminals={terminals} />
+                )}
 
-              {activeSection === 'settings' && (
-                <SettingsView
-                  cachedProductsCount={products.length}
-                  initialTab={settingsInitialTab}
-                  onSyncCompleted={loadWorkspaceData}
-                  onCacheCleared={() => setProducts([])}
-                />
-              )}
-            </>
-          )}
+                {activeSection === 'settings' && (
+                  <SettingsView
+                    cachedProductsCount={products.length}
+                    initialTab={settingsInitialTab}
+                    onSyncCompleted={loadWorkspaceData}
+                    onCacheCleared={() => setProducts([])}
+                  />
+                )}
+              </PageTransition>
+            )}
+          </AnimatePresence>
         </main>
       </div>
     </div>
@@ -406,12 +424,14 @@ function RetailFlowShell() {
 
 export default function App() {
   return (
-    <I18nProvider>
-      <OfflineProvider>
-        <AuthProvider>
-          <RetailFlowShell />
-        </AuthProvider>
-      </OfflineProvider>
-    </I18nProvider>
+    <MotionConfig reducedMotion="user">
+      <I18nProvider>
+        <OfflineProvider>
+          <AuthProvider>
+            <RetailFlowShell />
+          </AuthProvider>
+        </OfflineProvider>
+      </I18nProvider>
+    </MotionConfig>
   );
 }

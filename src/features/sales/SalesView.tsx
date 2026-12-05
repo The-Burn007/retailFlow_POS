@@ -13,6 +13,7 @@ import {
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { apiClient } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { formatDateTime, formatEurCents } from '../../shared/format.ts';
 import { sumCentsExact } from '../../shared/money.ts';
 import type { SaleRecord, ShopProfile, StaffMember } from '../../shared/types.ts';
@@ -90,7 +91,10 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to load sales history.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo cargar el historial de ventas.',
+            en: 'Could not load sales history.',
+          }),
         });
       }
     } finally {
@@ -314,7 +318,9 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.sales.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.sales.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.sales.subtitle}</p>
         </div>
         {isAuthenticated ? (
@@ -358,7 +364,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
           label={t.sales.kpiCashTickets}
           value={String(kpis.cashCount)}
           icon={<Banknote className="w-5 h-5" />}
-          tone="neutral"
+          tone="accent"
         />
         <KpiCard
           label={t.sales.kpiCardTickets}
@@ -407,7 +413,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                     aria-pressed={paymentFilter === tab.id}
                     className={`min-h-10 px-3 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       paymentFilter === tab.id
-                        ? 'bg-surface text-ink border border-line'
+                        ? 'bg-surface text-ink border border-line rf-card-shadow'
                         : 'text-ink-muted hover:text-ink border border-transparent'
                     }`}
                   >
@@ -554,7 +560,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
             </div>
 
             <div>
-              <h3 className="text-xs font-semibold text-ink uppercase tracking-wide mb-2">
+              <h3 className="text-[13px] font-semibold text-ink mb-2">
                 {t.sales.detailsItemsTitle}
               </h3>
               <div className="border border-line rounded-[10px] overflow-x-auto">
@@ -562,7 +568,9 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                   <thead>
                     <tr className="border-b border-line bg-surface-subtle text-ink-muted">
                       <th className="py-2 px-3 font-semibold">{t.catalog.colProduct}</th>
-                      <th className="py-2 px-3 font-semibold text-right">Qty</th>
+                      <th className="py-2 px-3 font-semibold text-right">
+                        {locale === 'es' ? 'Cant.' : 'Qty'}
+                      </th>
                       <th className="py-2 px-3 font-semibold text-right">{t.catalog.colPrice}</th>
                       <th className="py-2 px-3 font-semibold text-right">{t.sales.colTotal}</th>
                     </tr>
@@ -592,22 +600,22 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-[10px] border border-line p-3.5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-[10px] border border-line bg-surface-subtle/50 p-4 text-xs">
               <div>
                 <p className="text-ink-muted">{t.sales.detailsGrossLabel}</p>
-                <p className="text-base font-semibold font-mono rf-tabular text-ink mt-0.5">
+                <p className="text-lg font-bold rf-tabular text-ink mt-0.5">
                   {formatEurCents(detailSale.totalCents, locale)}
                 </p>
               </div>
               <div>
                 <p className="text-ink-muted">{t.sales.detailsRefundedLabel}</p>
-                <p className="text-base font-semibold font-mono rf-tabular text-status-danger mt-0.5">
+                <p className="text-lg font-bold rf-tabular text-status-danger mt-0.5">
                   {formatEurCents(detailSale.refundedCents ?? 0, locale)}
                 </p>
               </div>
               <div>
                 <p className="text-ink-muted">{t.sales.detailsNetLabel}</p>
-                <p className="text-base font-semibold font-mono rf-tabular text-brand mt-0.5">
+                <p className="text-lg font-bold rf-tabular text-brand mt-0.5">
                   {formatEurCents(
                     detailSale.netTotalCents ??
                       Math.max(0, detailSale.totalCents - (detailSale.refundedCents ?? 0)),
@@ -619,7 +627,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
 
             {detailSale.payments.length > 0 ? (
               <div>
-                <h3 className="text-xs font-semibold text-ink uppercase tracking-wide mb-2">
+                <h3 className="text-[13px] font-semibold text-ink mb-2">
                   {t.sales.receiptPaymentsTitle}
                 </h3>
                 <ul className="divide-y divide-line border border-line rounded-[10px]">
@@ -632,7 +640,9 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                         <span className="font-medium text-ink">
                           {leg.method === 'cash' ? t.sales.methodCash : t.sales.methodCard}
                         </span>
-                        <span className="ml-2 text-ink-muted">· {leg.status}</span>
+                        <span className="ml-2 text-ink-muted">
+                          · {t.pos[`paymentStatus_${leg.status}`]}
+                        </span>
                         {leg.providerReference ? (
                           <span className="ml-2 font-mono text-ink-muted">
                             ({leg.providerReference})
@@ -649,7 +659,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
             ) : null}
 
             <div>
-              <h3 className="text-xs font-semibold text-ink uppercase tracking-wide mb-2">
+              <h3 className="text-[13px] font-semibold text-ink mb-2">
                 {t.sales.detailsRefundsTitle}
               </h3>
               {detailSale.refunds && detailSale.refunds.length > 0 ? (
@@ -658,8 +668,11 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                     <li key={ref.id} className="px-3.5 py-3 space-y-1 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono font-semibold text-ink">
-                          {ref.refundNumber} · {ref.refundType} ·{' '}
-                          {ref.refundMethod === 'cash' ? t.sales.methodCash : t.sales.methodCard}
+                          {ref.refundNumber} ·{' '}
+                          {ref.refundType === 'full'
+                            ? t.sales.refundStatusFull
+                            : t.sales.refundStatusPartial}{' '}
+                          · {ref.refundMethod === 'cash' ? t.sales.methodCash : t.sales.methodCard}
                         </span>
                         <span className="font-mono rf-tabular font-semibold text-status-danger">
                           −{formatEurCents(ref.amountCents, locale)}
@@ -668,7 +681,13 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                       <p className="text-ink-muted">{ref.reason}</p>
                       <p className="text-[11px] text-ink-muted">
                         {t.sales.detailsProcessedBy}: {ref.processedByName} ·{' '}
-                        {t.sales.detailsAuthorizedBy}: {ref.authorizedByName} ({ref.authorizedByRole}) ·{' '}
+                        {t.sales.detailsAuthorizedBy}: {ref.authorizedByName} (
+                        {ref.authorizedByRole === 'owner'
+                          ? t.auth.roleOwner
+                          : ref.authorizedByRole === 'manager'
+                            ? t.auth.roleManager
+                            : t.auth.roleCashier}
+                        ) ·{' '}
                         <span className="font-mono rf-tabular">
                           {formatDateTime(ref.createdAt, locale)}
                         </span>

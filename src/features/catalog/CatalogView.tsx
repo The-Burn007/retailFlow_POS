@@ -6,11 +6,16 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  Boxes,
   Download,
+  Euro,
   FolderTree,
   ImagePlus,
   Layers,
+  LayoutGrid,
+  List,
   Package,
   Pencil,
   Plus,
@@ -29,6 +34,7 @@ import {
 } from '../../lib/api.ts';
 import { indexedDbStorageAdapter } from '../../lib/offline/indexeddb-adapter.ts';
 import { DEV_FIXTURE_PRODUCTS } from '../../lib/fixtures/devFixtures.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { serializeProductsToCsv } from '../../shared/csv.ts';
 import type {
   CategoryRecord,
@@ -44,6 +50,7 @@ import {
   parseEurToCents,
 } from '../../shared/format.ts';
 import { Card } from '../../components/ui/Card.tsx';
+import { KpiCard } from '../../components/ui/KpiCard.tsx';
 import { Button } from '../../components/ui/Button.tsx';
 import { TextField } from '../../components/ui/Input.tsx';
 import { EmptyState } from '../../components/ui/EmptyState.tsx';
@@ -53,6 +60,7 @@ import { DataTable, type DataTableColumn } from '../../components/ui/DataTable.t
 import { FixtureNotice } from '../../components/ui/FixtureNotice.tsx';
 import { ErrorState } from '../../components/ui/ErrorState.tsx';
 import { Pagination } from '../../components/ui/Pagination.tsx';
+import { RF_EASE } from '../../components/ui/MotionPrimitives.tsx';
 
 interface CatalogViewProps {
   products: ProductRecord[];
@@ -168,8 +176,8 @@ export function CatalogView({
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
-  const [forceEmpty, setForceEmpty] = useState(false);
+  const [pageSize, setPageSize] = useState(12);
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
   // Product modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -208,12 +216,8 @@ export function CatalogView({
     onConsumeCreateTrigger();
   }
 
-  const usingFixtures = products.length === 0 && !forceEmpty;
-  const sourceRows = forceEmpty
-    ? []
-    : products.length > 0
-      ? products
-      : DEV_FIXTURE_PRODUCTS;
+  const usingFixtures = products.length === 0;
+  const sourceRows = products.length > 0 ? products : DEV_FIXTURE_PRODUCTS;
 
   const topLevelCategories = useMemo(
     () => categories.filter((c) => c.parentId === null),
@@ -318,7 +322,11 @@ export function CatalogView({
     setFormError(null);
 
     if (file.size > 2 * 1024 * 1024) {
-      setFormError('Image exceeds the 2 MB maximum size limit.');
+      setFormError(
+        locale === 'es'
+          ? 'La imagen supera el tamaño máximo de 2 MB.'
+          : 'Image exceeds the 2 MB maximum size limit.'
+      );
       return;
     }
 
@@ -330,11 +338,20 @@ export function CatalogView({
         const uploaded = await apiClient.uploadProductImage(token, dataUrl);
         setForm((prev) => ({ ...prev, imageUrl: uploaded.imageUrl }));
       } else {
-        setFormError('Sign in online to upload product images to the server.');
+        setFormError(
+          locale === 'es'
+            ? 'Inicia sesión con conexión para subir imágenes de productos.'
+            : 'Sign in while online to upload product images.'
+        );
       }
     } catch (err) {
       if (!handleApiAuthError(err)) {
-        setFormError(err instanceof Error ? err.message : 'Unable to upload image.');
+        setFormError(
+          formatUserError(err, locale, {
+            es: 'No se pudo subir la imagen.',
+            en: 'Could not upload the image.',
+          })
+        );
       }
     } finally {
       setUploadingImage(false);
@@ -394,7 +411,11 @@ export function CatalogView({
     const parsedVariations: ProductVariationMutationPayload[] = [];
     for (const v of form.variations) {
       if (!v.name.trim() || !v.sku.trim()) {
-        setFormError('Every variation must include a name and SKU.');
+        setFormError(
+          locale === 'es'
+            ? 'Cada variante debe incluir un nombre y un SKU.'
+            : 'Every variation must include a name and SKU.'
+        );
         return;
       }
       const vPurchase = parseEurToCents(v.purchasePriceEur || '0');
@@ -450,7 +471,11 @@ export function CatalogView({
     };
 
     if (!payload.name || !payload.sku || !payload.category) {
-      setFormError('Name, SKU, and category are required.');
+      setFormError(
+        locale === 'es'
+          ? 'El nombre, el SKU y la categoría son obligatorios.'
+          : 'Name, SKU, and category are required.'
+      );
       return;
     }
 
@@ -522,7 +547,12 @@ export function CatalogView({
       }
     } catch (err) {
       if (!handleApiAuthError(err)) {
-        setFormError(err instanceof Error ? err.message : 'Unable to save product.');
+        setFormError(
+          formatUserError(err, locale, {
+            es: 'No se pudo guardar el producto.',
+            en: 'Could not save the product.',
+          })
+        );
       }
     } finally {
       setSubmitting(false);
@@ -543,7 +573,10 @@ export function CatalogView({
       if (!handleApiAuthError(err)) {
         setNotice({
           tone: 'error',
-          message: err instanceof Error ? err.message : 'Unable to delete product.',
+          message: formatUserError(err, locale, {
+            es: 'No se pudo eliminar el producto.',
+            en: 'Could not delete the product.',
+          }),
         });
       }
     }
@@ -561,7 +594,10 @@ export function CatalogView({
       if (!handleApiAuthError(err)) {
         setNotice({
           tone: 'error',
-          message: err instanceof Error ? err.message : 'Unable to export CSV.',
+          message: formatUserError(err, locale, {
+            es: 'No se pudo exportar el archivo CSV.',
+            en: 'Could not export the CSV file.',
+          }),
         });
       }
     }
@@ -581,13 +617,21 @@ export function CatalogView({
     setCsvError(null);
     setCsvResult(null);
     if (!csvText.trim()) {
-      setCsvError('Provide CSV content or upload a CSV file.');
+      setCsvError(
+        locale === 'es'
+          ? 'Sube un archivo CSV o pega los datos.'
+          : 'Upload a CSV file or paste CSV data.'
+      );
       return;
     }
 
     const token = isAuthenticated && isOnline ? await getToken() : null;
     if (!token) {
-      setCsvError('Sign in online as Owner or Manager to import products into PostgreSQL.');
+      setCsvError(
+        locale === 'es'
+          ? 'Inicia sesión con conexión como Propietario o Encargado para importar productos.'
+          : 'Sign in while online as an Owner or Manager to import products.'
+      );
       return;
     }
 
@@ -598,11 +642,19 @@ export function CatalogView({
       await onRefreshWorkspace();
       setNotice({
         tone: result.errors.length > 0 ? 'info' : 'success',
-        message: `${t.catalog.csvImportDone}: +${result.importedCount} / ~${result.updatedCount} (skipped ${result.skippedCount}).`,
+        message:
+          locale === 'es'
+            ? `${t.catalog.csvImportDone}: ${result.importedCount} nuevos, ${result.updatedCount} actualizados, ${result.skippedCount} omitidos.`
+            : `${t.catalog.csvImportDone}: ${result.importedCount} added, ${result.updatedCount} updated, ${result.skippedCount} skipped.`,
       });
     } catch (err) {
       if (!handleApiAuthError(err)) {
-        setCsvError(err instanceof Error ? err.message : 'CSV import failed.');
+        setCsvError(
+          formatUserError(err, locale, {
+            es: 'No se pudo completar la importación CSV.',
+            en: 'Could not complete the CSV import.',
+          })
+        );
       }
     } finally {
       setCsvBusy(false);
@@ -616,7 +668,11 @@ export function CatalogView({
 
     const token = isAuthenticated && isOnline ? await getToken() : null;
     if (!token) {
-      setCatError('Sign in online as Owner or Manager to manage categories.');
+      setCatError(
+        locale === 'es'
+          ? 'Inicia sesión con conexión como Propietario o Encargado para gestionar categorías.'
+          : 'Sign in while online as an Owner or Manager to manage categories.'
+      );
       return;
     }
 
@@ -635,7 +691,12 @@ export function CatalogView({
       setNotice({ tone: 'success', message: t.catalog.categoryCreated });
     } catch (err) {
       if (!handleApiAuthError(err)) {
-        setCatError(err instanceof Error ? err.message : 'Unable to create category.');
+        setCatError(
+          formatUserError(err, locale, {
+            es: 'No se pudo crear la categoría.',
+            en: 'Could not create the category.',
+          })
+        );
       }
     } finally {
       setCatBusy(false);
@@ -652,7 +713,12 @@ export function CatalogView({
       setNotice({ tone: 'success', message: t.catalog.categoryDeleted });
     } catch (err) {
       if (!handleApiAuthError(err)) {
-        setCatError(err instanceof Error ? err.message : 'Unable to delete category.');
+        setCatError(
+          formatUserError(err, locale, {
+            es: 'No se pudo eliminar la categoría.',
+            en: 'Could not delete the category.',
+          })
+        );
       }
     }
   };
@@ -831,7 +897,9 @@ export function CatalogView({
     <div className="space-y-6 max-w-full overflow-x-hidden">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.catalog.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.catalog.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.catalog.subtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -908,17 +976,48 @@ export function CatalogView({
         <FixtureNotice
           label={t.common.devDataLabel}
           description={t.common.devDataDescription}
-          action={
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setForceEmpty((prev) => !prev)}
-            >
-              {forceEmpty ? t.common.showFixtures : t.common.showEmptyState}
-            </Button>
-          }
         />
       )}
+
+      {/* Compact 3-Metric Catalog Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <KpiCard
+          label={locale === 'es' ? 'Artículos (SKUs)' : 'Products (SKUs)'}
+          value={String(sourceRows.length)}
+          meta={
+            locale === 'es'
+              ? `${sourceRows.filter((p) => p.isActive).length} activos`
+              : `${sourceRows.filter((p) => p.isActive).length} active`
+          }
+          icon={<Package className="w-5 h-5" />}
+          tone="brand"
+        />
+        <KpiCard
+          label={locale === 'es' ? 'Unidades en stock' : 'Units on hand'}
+          value={String(sourceRows.reduce((sum, p) => sum + p.stockQuantity, 0))}
+          meta={
+            locale === 'es'
+              ? `${sourceRows.filter((p) => p.stockQuantity <= p.lowStockThreshold).length} con stock bajo`
+              : `${sourceRows.filter((p) => p.stockQuantity <= p.lowStockThreshold).length} low stock`
+          }
+          icon={<Boxes className="w-5 h-5" />}
+          tone="highlight"
+        />
+        <KpiCard
+          label={locale === 'es' ? 'Valor de venta' : 'Retail value'}
+          value={formatEurCents(
+            sourceRows.reduce((sum, p) => sum + p.unitPriceCents * p.stockQuantity, 0),
+            locale
+          )}
+          meta={
+            locale === 'es'
+              ? `${categoryFilterOptions.length} categorías`
+              : `${categoryFilterOptions.length} categories`
+          }
+          icon={<Euro className="w-5 h-5" />}
+          tone="accent"
+        />
+      </div>
 
       <Card padded={false}>
         <div className="p-4 sm:p-5 border-b border-line space-y-3">
@@ -1001,7 +1100,7 @@ export function CatalogView({
                     aria-pressed={filter === tab.id}
                     className={`min-h-9 px-2.5 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       filter === tab.id
-                        ? 'bg-surface text-ink border border-line'
+                        ? 'bg-highlight text-brand border border-highlight-border'
                         : 'text-ink-muted hover:text-ink border border-transparent'
                     }`}
                   >
@@ -1009,45 +1108,229 @@ export function CatalogView({
                   </button>
                 ))}
               </div>
+
+              {/* Grid / List View Switch */}
+              <div
+                role="group"
+                aria-label={locale === 'es' ? 'Vista del catálogo' : 'Catalog view'}
+                className="inline-flex items-center p-1 rounded-[10px] bg-surface-subtle border border-line"
+              >
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  aria-pressed={viewMode === 'grid'}
+                  aria-label={locale === 'es' ? 'Vista en tarjetas' : 'Card grid view'}
+                  className={`min-h-9 min-w-9 px-2.5 rounded-[8px] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                    viewMode === 'grid'
+                      ? 'bg-brand text-white'
+                      : 'text-ink-muted hover:text-brand'
+                  }`}
+                >
+                  <LayoutGrid className="w-4 h-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  aria-pressed={viewMode === 'list'}
+                  aria-label={locale === 'es' ? 'Vista en tabla' : 'Table list view'}
+                  className={`min-h-9 min-w-9 px-2.5 rounded-[8px] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                    viewMode === 'list'
+                      ? 'bg-brand text-white'
+                      : 'text-ink-muted hover:text-brand'
+                  }`}
+                >
+                  <List className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
         <div className="p-4 sm:p-6">
-          <DataTable
-            rows={paginatedProducts}
-            columns={columns}
-            rowKey={(p) => p.id}
-            loading={loading}
-            caption={t.catalog.title}
-            emptyState={
-              sourceRows.length === 0 ? (
-                <EmptyState
-                  icon={<Package className="w-5 h-5" />}
-                  title={t.catalog.emptyTitle}
-                  description={t.catalog.emptyBody}
-                  action={
-                    canWriteProducts ? (
-                      <Button
-                        variant="primary"
-                        size="md"
-                        onClick={openCreateModal}
-                        icon={<Plus className="w-4 h-4" />}
-                      >
-                        {t.catalog.addProduct}
-                      </Button>
-                    ) : undefined
+          <AnimatePresence mode="wait">
+            {viewMode === 'grid' ? (
+              <motion.div
+                key="catalog-grid"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.2, ease: RF_EASE }}
+              >
+                {paginatedProducts.length === 0 ? (
+                  sourceRows.length === 0 ? (
+                    <EmptyState
+                      icon={<Package className="w-5 h-5" />}
+                      title={t.catalog.emptyTitle}
+                      description={t.catalog.emptyBody}
+                      action={
+                        canWriteProducts ? (
+                          <Button
+                            variant="primary"
+                            size="md"
+                            onClick={openCreateModal}
+                            icon={<Plus className="w-4 h-4" />}
+                          >
+                            {t.catalog.addProduct}
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  ) : (
+                    <EmptyState
+                      icon={<Search className="w-5 h-5" />}
+                      title={t.catalog.noMatchesTitle}
+                      description={t.catalog.noMatchesBody}
+                    />
+                  )
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                    {paginatedProducts.map((p, idx) => {
+                      const isLow = p.stockQuantity <= p.lowStockThreshold;
+                      const outOfStock = p.stockQuantity === 0;
+                      return (
+                        <motion.article
+                          key={p.id}
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{
+                            duration: 0.24,
+                            delay: Math.min(idx * 0.03, 0.22),
+                            ease: RF_EASE,
+                          }}
+                          whileHover={{ y: -2 }}
+                          className="group rounded-[14px] border border-line bg-surface rf-card-shadow hover:rf-card-shadow-hover hover:border-brand/35 overflow-hidden flex flex-col justify-between transition-colors duration-180"
+                        >
+                          <div>
+                            <div className="relative h-36 bg-surface-subtle border-b border-line/70 flex items-center justify-center overflow-hidden">
+                              {p.imageUrl ? (
+                                <img
+                                  src={p.imageUrl}
+                                  alt={p.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                  loading="lazy"
+                                />
+                              ) : (
+                                <div className="w-12 h-12 rounded-[12px] bg-highlight text-brand border border-highlight-border flex items-center justify-center">
+                                  <Package className="w-5 h-5" aria-hidden="true" />
+                                </div>
+                              )}
+
+                              <span
+                                className={`absolute top-2.5 right-2.5 text-[11px] font-semibold rf-tabular px-2 py-0.5 rounded-[8px] border ${
+                                  outOfStock
+                                    ? 'bg-status-danger-bg text-status-danger border-status-danger-border'
+                                    : isLow
+                                      ? 'bg-status-warn-bg text-status-warn border-status-warn-border'
+                                      : 'bg-highlight text-brand border-highlight-border'
+                                }`}
+                              >
+                                {p.stockQuantity} {p.unitOfMeasure}
+                              </span>
+                            </div>
+
+                            <div className="p-4 space-y-1.5">
+                              <p className="text-xs text-ink-muted truncate">
+                                {p.category}
+                                {p.subcategory ? ` · ${p.subcategory}` : ''}
+                              </p>
+                              <h3 className="text-[15px] font-semibold text-ink leading-snug line-clamp-2 min-h-[2.5rem]">
+                                {p.name}
+                              </h3>
+                              <p className="font-mono text-[11px] text-ink-muted rf-tabular truncate">
+                                {p.sku}
+                                {p.barcode ? ` · ${p.barcode}` : ''}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="px-4 py-3 border-t border-line/70 flex items-center justify-between gap-2 bg-surface-subtle/35">
+                            <span className="font-heading text-lg font-bold text-brand rf-tabular">
+                              {formatEurCents(p.unitPriceCents, locale)}
+                            </span>
+
+                            {canWriteProducts ? (
+                              usingFixtures ? (
+                                <Button
+                                  variant="highlight"
+                                  size="sm"
+                                  onClick={() => openEditModal(p)}
+                                >
+                                  {t.catalog.addProduct}
+                                </Button>
+                              ) : (
+                                <div className="inline-flex items-center gap-1">
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => openEditModal(p)}
+                                    aria-label={`${t.catalog.editProduct} ${p.name}`}
+                                    icon={<Pencil className="w-3.5 h-3.5" />}
+                                  >
+                                    {t.catalog.editProduct}
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => void handleDelete(p)}
+                                    aria-label={`${t.catalog.deleteProduct} ${p.name}`}
+                                    icon={<Trash2 className="w-4 h-4 text-status-danger" />}
+                                  />
+                                </div>
+                              )
+                            ) : null}
+                          </div>
+                        </motion.article>
+                      );
+                    })}
+                  </div>
+                )}
+              </motion.div>
+            ) : (
+              <motion.div
+                key="catalog-list"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.2, ease: RF_EASE }}
+              >
+                <DataTable
+                  rows={paginatedProducts}
+                  columns={columns}
+                  rowKey={(p) => p.id}
+                  loading={loading}
+                  caption={t.catalog.title}
+                  emptyState={
+                    sourceRows.length === 0 ? (
+                      <EmptyState
+                        icon={<Package className="w-5 h-5" />}
+                        title={t.catalog.emptyTitle}
+                        description={t.catalog.emptyBody}
+                        action={
+                          canWriteProducts ? (
+                            <Button
+                              variant="primary"
+                              size="md"
+                              onClick={openCreateModal}
+                              icon={<Plus className="w-4 h-4" />}
+                            >
+                              {t.catalog.addProduct}
+                            </Button>
+                          ) : undefined
+                        }
+                      />
+                    ) : (
+                      <EmptyState
+                        icon={<Search className="w-5 h-5" />}
+                        title={t.catalog.noMatchesTitle}
+                        description={t.catalog.noMatchesBody}
+                      />
+                    )
                   }
                 />
-              ) : (
-                <EmptyState
-                  icon={<Search className="w-5 h-5" />}
-                  title={t.catalog.noMatchesTitle}
-                  description={t.catalog.noMatchesBody}
-                />
-              )
-            }
-          />
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <Pagination
             page={safePage}
@@ -1309,7 +1592,7 @@ export function CatalogView({
           {/* Product Variations Editor */}
           <div className="rounded-[12px] border border-line p-4 space-y-3 bg-surface-subtle">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              <h3 className="text-[13px] font-semibold text-ink">
                 {t.catalog.variationsTitle}
               </h3>
               <Button
@@ -1481,7 +1764,9 @@ export function CatalogView({
 
           <div className="border-t border-line pt-4 space-y-2 max-h-64 overflow-y-auto">
             {categories.length === 0 ? (
-              <p className="text-xs text-ink-muted">No managed categories created yet.</p>
+              <p className="text-xs text-ink-muted">
+                {locale === 'es' ? 'Aún no hay categorías creadas.' : 'No categories created yet.'}
+              </p>
             ) : (
               categories.map((cat) => {
                 const parent = cat.parentId
@@ -1570,14 +1855,15 @@ export function CatalogView({
           {csvResult ? (
             <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5 space-y-2 text-xs">
               <p className="font-semibold text-ink">
-                Imported: {csvResult.importedCount} · Updated: {csvResult.updatedCount} · Skipped:{' '}
-                {csvResult.skippedCount}
+                {locale === 'es'
+                  ? `Importados: ${csvResult.importedCount} · Actualizados: ${csvResult.updatedCount} · Omitidos: ${csvResult.skippedCount}`
+                  : `Imported: ${csvResult.importedCount} · Updated: ${csvResult.updatedCount} · Skipped: ${csvResult.skippedCount}`}
               </p>
               {csvResult.errors.length > 0 ? (
                 <ul className="space-y-1 max-h-32 overflow-y-auto text-status-danger font-mono">
                   {csvResult.errors.map((err, idx) => (
                     <li key={`${err.rowNumber}-${idx}`}>
-                      Row {err.rowNumber}
+                      {locale === 'es' ? 'Fila' : 'Row'} {err.rowNumber}
                       {err.sku ? ` (${err.sku})` : ''}: {err.message}
                     </li>
                   ))}

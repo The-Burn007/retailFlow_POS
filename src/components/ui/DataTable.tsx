@@ -69,7 +69,7 @@ export function DataTable<T>({
       <table className="w-full text-left border-collapse">
         {caption ? <caption className="sr-only">{caption}</caption> : null}
         <thead>
-          <tr className="border-b border-line text-xs text-ink-muted">
+          <tr className="border-b border-line/80 text-xs font-semibold text-ink-muted">
             {columns.map((col, idx) => {
               const isFirst = idx === 0;
               const isLast = idx === columns.length - 1;
@@ -90,7 +90,7 @@ export function DataTable<T>({
                   key={col.key}
                   scope="col"
                   aria-sort={ariaSort}
-                  className={`py-2.5 ${pad} font-semibold ${alignClass}`}
+                  className={`py-3 ${pad} font-semibold ${alignClass}`}
                 >
                   {col.sortValue ? (
                     <button
@@ -108,7 +108,7 @@ export function DataTable<T>({
                           <ArrowDown className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
                         )
                       ) : (
-                        <ArrowUpDown className="w-3.5 h-3.5 opacity-50" aria-hidden="true" />
+                        <ArrowUpDown className="w-3.5 h-3.5 opacity-45" aria-hidden="true" />
                       )}
                     </button>
                   ) : (
@@ -119,16 +119,19 @@ export function DataTable<T>({
             })}
           </tr>
         </thead>
-        <tbody className="divide-y divide-line text-sm">
+        <tbody className="divide-y divide-line/60 text-sm">
           {sortedRows.map((row) => (
-            <tr key={rowKey(row)} className="hover:bg-surface-subtle transition-colors">
+            <tr
+              key={rowKey(row)}
+              className="hover:bg-highlight-soft/60 transition-colors duration-150"
+            >
               {columns.map((col, idx) => {
                 const isFirst = idx === 0;
                 const isLast = idx === columns.length - 1;
                 const pad = isFirst ? 'pr-4' : isLast ? 'pl-4' : 'px-4';
                 const alignClass = col.align === 'right' ? 'text-right' : 'text-left';
                 return (
-                  <td key={col.key} className={`py-3 ${pad} ${alignClass}`}>
+                  <td key={col.key} className={`py-3.5 ${pad} ${alignClass}`}>
                     {col.render(row)}
                   </td>
                 );

@@ -7,6 +7,8 @@ import {
   useState,
   type FormEvent,
 } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { RF_EASE } from '../../components/ui/MotionPrimitives.tsx';
 import {
   AlertTriangle,
   Archive,
@@ -32,6 +34,7 @@ import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { useOffline } from '../../lib/offline/OfflineContext.tsx';
 import { apiClient, type PaymentAdapterInfo } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { hasPermission } from '../../shared/permissions.ts';
 import type {
   CardAdapterId,
@@ -154,7 +157,10 @@ export function PosFoundationView({
   const [adapters, setAdapters] = useState<PaymentAdapterInfo[]>([
     {
       adapterId: 'external_bank_terminal',
-      label: 'External Bank Terminal (Manual Verification)',
+      label:
+        locale === 'es'
+          ? 'Datáfono externo (verificación manual)'
+          : 'External card terminal (manual check)',
       isSimulated: false,
       supportsOutcomeSimulation: false,
     },
@@ -450,11 +456,7 @@ export function PosFoundationView({
     (rawCode: string, fromRapidWedge: boolean) => {
       const validation = validateBarcodeFormat(rawCode);
       if (!validation.valid) {
-        setScanFeedback(
-          validation.reason
-            ? `${t.pos.scannerInvalidFormat} (${validation.reason})`
-            : t.pos.scannerInvalidFormat
-        );
+        setScanFeedback(t.pos.scannerInvalidFormat);
         if (fromRapidWedge) setScanQuery('');
         return;
       }
@@ -491,12 +493,8 @@ export function PosFoundationView({
       onScan: (scanEvent) => {
         resolveScannedCode(scanEvent.normalizedValue, true);
       },
-      onInvalidScan: (scanEvent) => {
-        setScanFeedback(
-          scanEvent.validation.reason
-            ? `${t.pos.scannerInvalidFormat} (${scanEvent.validation.reason})`
-            : t.pos.scannerInvalidFormat
-        );
+      onInvalidScan: () => {
+        setScanFeedback(t.pos.scannerInvalidFormat);
         setScanQuery('');
       },
     });
@@ -530,7 +528,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : t.pos.cashDrawerUnsupported,
+          message: formatUserError(error, locale, {
+            es: t.pos.cashDrawerUnsupported,
+            en: t.pos.cashDrawerUnsupported,
+          }),
         });
       }
     } finally {
@@ -559,7 +560,7 @@ export function PosFoundationView({
       terminalId: activeTerminal?.id ?? null,
       terminalCode: activeTerminal?.code ?? 'TERM-01',
       cashierStaffId: staff?.id ?? null,
-      cashierName: staff?.displayName ?? 'Cashier',
+      cashierName: staff?.displayName ?? (locale === 'es' ? 'Cajero' : 'Cashier'),
       cashTenderedCents: tenderedCents,
       items: cartLines,
     });
@@ -664,10 +665,10 @@ export function PosFoundationView({
         } catch (offlineErr) {
           setToast({
             tone: 'error',
-            message:
-              offlineErr instanceof Error
-                ? offlineErr.message
-                : 'Unable to persist offline cash sale.',
+            message: formatUserError(offlineErr, locale, {
+              es: 'No se pudo guardar la venta en efectivo sin conexión.',
+              en: 'Could not save the offline cash sale.',
+            }),
           });
           return;
         }
@@ -676,7 +677,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to complete cash sale.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo completar la venta en efectivo.',
+            en: 'Could not complete the cash sale.',
+          }),
         });
       }
     } finally {
@@ -796,8 +800,10 @@ export function PosFoundationView({
       }
     } catch (error) {
       if (method === 'card') {
-        const errMessage =
-          error instanceof Error ? error.message : 'Network interrupted during card payment.';
+        const errMessage = formatUserError(error, locale, {
+          es: 'Se interrumpió la conexión durante el pago con tarjeta.',
+          en: 'Connection interrupted during card payment.',
+        });
         const interrupted = await defaultCardPaymentAttemptStore.markTransportInterrupted(
           clientSaleUuid,
           errMessage
@@ -809,7 +815,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to record payment.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo registrar el pago.',
+            en: 'Could not record the payment.',
+          }),
         });
       }
     } finally {
@@ -866,7 +875,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to reconcile payment.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo comprobar el estado del pago.',
+            en: 'Could not check the payment status.',
+          }),
         });
       }
     } finally {
@@ -894,7 +906,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to complete sale.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo completar la venta.',
+            en: 'Could not complete the sale.',
+          }),
         });
       }
     } finally {
@@ -927,7 +942,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to suspend cart.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo aparcar el ticket.',
+            en: 'Could not hold the ticket.',
+          }),
         });
       }
     } finally {
@@ -959,7 +977,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to resume cart.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo recuperar el ticket.',
+            en: 'Could not resume the ticket.',
+          }),
         });
       }
     } finally {
@@ -1007,7 +1028,10 @@ export function PosFoundationView({
       if (!handleApiAuthError(error)) {
         setToast({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to cancel sale.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo cancelar la venta.',
+            en: 'Could not cancel the sale.',
+          }),
         });
       }
     } finally {
@@ -1023,7 +1047,7 @@ export function PosFoundationView({
     }
     if (cartLines.length === 0) return;
     setReceiptModalData({
-      saleNumber: 'PREVIEW',
+      saleNumber: locale === 'es' ? 'VISTA PREVIA' : 'PREVIEW',
       occurredAt: new Date().toISOString(),
       terminalCode: activeTerminal?.code ?? 'TERM-01',
       cashierName: staff?.displayName ?? '—',
@@ -1068,19 +1092,23 @@ export function PosFoundationView({
       {/* Header Strip: Title + Live Terminal/Cashier + Suspended Carts Action */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.pos.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.pos.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.pos.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
           {isAuthenticated ? (
-            <div className="text-xs text-ink-muted font-mono rf-tabular flex items-center gap-3 pr-1">
+            <div className="text-xs text-ink-muted rf-tabular flex items-center gap-3 bg-surface border border-line rounded-[10px] px-3 py-2">
               <span>
                 {t.pos.terminalLabel}:{' '}
-                <strong className="text-ink">{activeTerminal?.code ?? 'TERM-01'}</strong>
+                <strong className="font-mono text-ink">{activeTerminal?.code ?? 'TERM-01'}</strong>
               </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-sans">
+              <span aria-hidden="true" className="text-line-strong">
+                ·
+              </span>
+              <span>
                 {t.pos.cashierLabel}:{' '}
                 <strong className="text-ink">{staff?.displayName ?? '—'}</strong>
               </span>
@@ -1189,7 +1217,7 @@ export function PosFoundationView({
               </p>
             ) : null}
 
-            {/* Category Filter Tabs */}
+            {/* Category Filter Tabs with smooth Clay Brown active highlight */}
             <div role="group" aria-label="Categories" className="mt-4 flex flex-wrap gap-2">
               {categories.map((cat) => {
                 const isSelected = selectedCategory === cat;
@@ -1200,52 +1228,80 @@ export function PosFoundationView({
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
                     aria-pressed={isSelected}
-                    className={`min-h-11 px-3.5 rounded-[10px] text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                    className={`relative min-h-11 px-3.5 rounded-[10px] text-xs font-semibold transition-colors duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       isSelected
-                        ? 'bg-sidebar text-white border border-sidebar'
-                        : 'bg-surface-subtle text-ink-muted border border-line hover:text-ink'
+                        ? 'text-white'
+                        : 'bg-surface-subtle text-ink-muted border border-line hover:text-brand hover:bg-highlight-soft/70'
                     }`}
                   >
-                    {label}
+                    {isSelected ? (
+                      <motion.span
+                        layoutId="rf-pos-category-pill"
+                        transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                        className="absolute inset-0 rounded-[10px] bg-brand rf-brand-shadow"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span className="relative z-10">{label}</span>
                   </button>
                 );
               })}
             </div>
 
             {/* Fast Touch Product Tiles */}
-            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
               {visibleProducts.map((product) => {
                 const outOfStock = !usingFixtures && product.stockQuantity <= 0;
                 const isLow =
                   !usingFixtures &&
                   product.stockQuantity > 0 &&
                   product.stockQuantity <= product.lowStockThreshold;
+                const inCartQty =
+                  cartLines.find((line) => line.product.id === product.id)?.quantity ?? 0;
+
                 return (
-                  <button
+                  <motion.button
                     key={product.id}
                     type="button"
                     disabled={outOfStock || isCartLocked}
+                    whileHover={outOfStock || isCartLocked ? undefined : { y: -2 }}
+                    whileTap={outOfStock || isCartLocked ? undefined : { scale: 0.985 }}
+                    transition={{ duration: 0.14, ease: RF_EASE }}
                     onClick={() => addProductToCart(product)}
-                    className={`min-h-[108px] p-4 rounded-[12px] border text-left flex flex-col justify-between gap-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                    className={`relative min-h-[118px] p-4 rounded-[12px] border text-left flex flex-col justify-between gap-2.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       outOfStock || isCartLocked
                         ? 'border-line bg-surface-subtle/60 opacity-60 cursor-not-allowed'
-                        : 'border-line bg-surface hover:border-brand hover:bg-brand-soft/35'
+                        : inCartQty > 0
+                          ? 'border-brand/55 bg-highlight-soft/75 rf-card-shadow hover:rf-card-shadow-hover'
+                          : 'border-line bg-surface rf-card-shadow hover:rf-card-shadow-hover hover:border-brand/45'
                     }`}
                   >
+                    {inCartQty > 0 ? (
+                      <motion.span
+                        key={`${product.id}-${inCartQty}`}
+                        initial={{ scale: 0.8, opacity: 0.7 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        transition={{ duration: 0.16, ease: RF_EASE }}
+                        className="absolute -top-2 -right-2 min-w-6 h-6 px-1.5 rounded-full bg-brand text-highlight text-[11px] font-bold rf-tabular flex items-center justify-center shadow-[0_2px_6px_rgba(107,53,42,0.25)]"
+                      >
+                        {inCartQty}
+                      </motion.span>
+                    ) : null}
+
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-ink leading-snug line-clamp-2">
                         {product.name}
                       </p>
-                      <p className="mt-1 text-xs text-ink-muted font-mono rf-tabular truncate">
-                        {product.sku} · {product.category}
+                      <p className="mt-1 text-xs text-ink-muted truncate">
+                        <span className="font-mono">{product.sku}</span> · {product.category}
                       </p>
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-line/70">
-                      <span className="text-sm font-mono rf-tabular font-semibold text-ink">
+                      <span className="text-base font-bold rf-tabular text-brand">
                         {formatEurCents(product.unitPriceCents, locale)}
                       </span>
                       <span
-                        className={`text-xs font-mono rf-tabular font-medium ${
+                        className={`text-xs rf-tabular font-semibold ${
                           outOfStock
                             ? 'text-status-danger'
                             : isLow
@@ -1258,7 +1314,7 @@ export function PosFoundationView({
                           : `${product.stockQuantity} ${t.common.unitsShort}`}
                       </span>
                     </div>
-                  </button>
+                  </motion.button>
                 );
               })}
             </div>
@@ -1305,7 +1361,7 @@ export function PosFoundationView({
               </div>
             ) : null}
 
-            {/* Cart Items List */}
+            {/* Cart Items List with snappy slide/quantity feedback */}
             {cartLines.length === 0 ? (
               <EmptyState
                 icon={<ShoppingBag className="w-5 h-5" />}
@@ -1314,93 +1370,112 @@ export function PosFoundationView({
               />
             ) : (
               <ul className="divide-y divide-line max-h-[280px] overflow-y-auto pr-1">
-                {cartLines.map(({ product, quantity }, idx) => (
-                  <li
-                    key={product.id}
-                    className="py-3 first:pt-0 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-ink truncate">{product.name}</p>
-                      <p className="text-xs font-mono rf-tabular text-ink-muted">
-                        {formatEurCents(product.unitPriceCents, locale)} × {quantity}
-                      </p>
-                    </div>
+                <AnimatePresence initial={false}>
+                  {cartLines.map(({ product, quantity }, idx) => (
+                    <motion.li
+                      key={product.id}
+                      layout="position"
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, x: -12 }}
+                      transition={{ duration: 0.16, ease: RF_EASE }}
+                      className="py-3 first:pt-0 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-ink truncate">{product.name}</p>
+                        <p className="text-xs rf-tabular text-ink-muted">
+                          {formatEurCents(product.unitPriceCents, locale)} × {quantity}
+                        </p>
+                      </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isCartLocked}
-                        onClick={() => adjustQuantity(product.id, -1)}
-                        aria-label={`Decrease ${product.name}`}
-                        className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-surface disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="w-7 text-center font-mono rf-tabular text-sm font-semibold text-ink">
-                        {quantity}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isCartLocked}
+                          onClick={() => adjustQuantity(product.id, -1)}
+                          aria-label={`Decrease ${product.name}`}
+                          className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-highlight-soft hover:border-highlight-border active:scale-95 transition-all duration-100 disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <motion.span
+                          key={`${product.id}-qty-${quantity}`}
+                          initial={{ scale: 1.18 }}
+                          animate={{ scale: 1 }}
+                          transition={{ duration: 0.14, ease: RF_EASE }}
+                          className="w-7 text-center rf-tabular text-sm font-bold text-brand"
+                        >
+                          {quantity}
+                        </motion.span>
+                        <button
+                          type="button"
+                          disabled={isCartLocked}
+                          onClick={() => adjustQuantity(product.id, 1)}
+                          aria-label={`Increase ${product.name}`}
+                          className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-highlight-soft hover:border-highlight-border active:scale-95 transition-all duration-100 disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isCartLocked}
+                          onClick={() => removeLine(product.id)}
+                          aria-label={`Remove ${product.name}`}
+                          className="min-w-11 min-h-11 rounded-[10px] border border-transparent hover:bg-status-danger-bg text-ink-muted hover:text-status-danger active:scale-95 transition-all duration-100 disabled:opacity-45 flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <span className="w-20 text-right rf-tabular text-sm font-bold text-ink shrink-0">
+                        {formatEurCents(localTotals.lines[idx]?.lineTotalCents ?? 0, locale)}
                       </span>
-                      <button
-                        type="button"
-                        disabled={isCartLocked}
-                        onClick={() => adjustQuantity(product.id, 1)}
-                        aria-label={`Increase ${product.name}`}
-                        className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-surface disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCartLocked}
-                        onClick={() => removeLine(product.id)}
-                        aria-label={`Remove ${product.name}`}
-                        className="min-w-11 min-h-11 rounded-[10px] border border-transparent hover:bg-status-danger-bg text-ink-muted hover:text-status-danger disabled:opacity-45 flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <span className="w-20 text-right font-mono rf-tabular text-sm font-semibold text-ink shrink-0">
-                      {formatEurCents(localTotals.lines[idx]?.lineTotalCents ?? 0, locale)}
-                    </span>
-                  </li>
-                ))}
+                    </motion.li>
+                  ))}
+                </AnimatePresence>
               </ul>
             )}
 
-            {/* Decimal-Safe EUR Totals (Zero Tax Lines) */}
-            <div className="mt-5 pt-4 border-t border-line space-y-2">
-              <div className="flex items-center justify-between text-xs text-ink-muted">
+            {/* Decimal-Safe EUR Totals (Soft Butter Highlighted Summary) */}
+            <div className="mt-5 rounded-[12px] bg-highlight-soft border border-highlight-border p-4 space-y-2">
+              <div className="flex items-center justify-between text-xs text-highlight-ink/80">
                 <span>{t.pos.subtotalLabel}</span>
-                <span className="font-mono rf-tabular">
+                <span className="rf-tabular font-medium">
                   {formatEurCents(effectiveTotalCents, locale)}
                 </span>
               </div>
-              <div className="flex items-center justify-between text-lg font-semibold text-ink">
-                <span>{t.pos.totalLabel}</span>
-                <span className="font-mono rf-tabular">
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-base font-bold text-brand">{t.pos.totalLabel}</span>
+                <motion.span
+                  key={effectiveTotalCents}
+                  initial={{ scale: 1.03, opacity: 0.85 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ duration: 0.14, ease: RF_EASE }}
+                  className="font-heading text-[26px] sm:text-[28px] font-bold rf-tabular text-brand tracking-tight leading-none"
+                >
                   {formatEurCents(effectiveTotalCents, locale)}
-                </span>
+                </motion.span>
               </div>
 
               {settlement.approvedTotalCents > 0 ? (
                 <div className="flex items-center justify-between text-xs font-semibold text-status-ok">
                   <span>{t.pos.paidLabel}</span>
-                  <span className="font-mono rf-tabular">
+                  <span className="rf-tabular">
                     {formatEurCents(settlement.approvedTotalCents, locale)}
                   </span>
                 </div>
               ) : null}
 
               {activeDraftSale && remainingDueCents > 0 ? (
-                <div className="flex items-center justify-between text-sm font-semibold text-brand">
+                <div className="flex items-center justify-between text-sm font-bold text-brand">
                   <span>{t.pos.remainingLabel}</span>
-                  <span className="font-mono rf-tabular">
+                  <span className="rf-tabular">
                     {formatEurCents(remainingDueCents, locale)}
                   </span>
                 </div>
               ) : null}
 
-              <p className="text-[11px] text-ink-muted">{t.pos.noTaxFooter}</p>
+              <p className="text-[11px] text-highlight-ink/75 pt-1">{t.pos.noTaxFooter}</p>
             </div>
 
             {/* Recorded Payment Legs & Safety Reconciliation */}
@@ -1770,8 +1845,7 @@ export function PosFoundationView({
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                           <div className="space-y-1">
                             <p className="font-semibold">{t.pos.cardAttemptPendingBanner}</p>
-                            <p className="font-mono text-[11px]">
-                              Key: {persistedCardAttempt.idempotencyKey} ·{' '}
+                            <p className="font-mono text-[11px] rf-tabular">
                               {formatEurCents(persistedCardAttempt.amountCents, locale)}
                             </p>
                           </div>

@@ -1,45 +1,39 @@
 # RetailFlow POS — Design System
 
-## 1. Design Intelligence Execution Record (UI/UX Pro Max)
+## 1. Visual Direction & Design Governance
 
-The official `nextlevelbuilder/ui-ux-pro-max-skill` repository was verified and executed locally (`/tmp/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py`, Python 3.11.2) across both foundation and application-shell passes:
+RetailFlow POS combines a calm, high-clarity commercial retail workspace with contemporary light-surface hierarchy:
 
-- **Design System Query (`--design-system -p "RetailFlow POS"`):**
-  - Style: Flat / Data-Dense Dashboard minimalism (clean 1px borders, restrained shadows, fast 150 ms transitions, zero emojis).
-  - Font pairing: **Rubik** (headings) + **Nunito Sans** (body) + **JetBrains Mono** (tabular numerals, SKUs, barcodes, EUR amounts).
-- **React & Tailwind Stack Queries (`--stack react`, `--stack html-tailwind`):**
-  - Controlled inputs (`value` + `onChange`), semantic HTML (`<nav>`, `<main>`, `<button>`), keyboard focus trapping and focus restoration in `Modal`, `focus-visible:ring-2` keyboard focus rings.
-- **UX & Style Queries (`--domain ux`, `--domain style`):**
-  - Skip-to-main-content link, `≥44px` touch targets (`min-h-11 min-w-11`), responsive workstation/tablet/mobile layouts tested against 375px / 768px / 1024px / 1440px viewports, and zero horizontal overflow.
+- **Typography (`DM Sans Variable` — self-hosted via `@fontsource-variable/dm-sans`):** Applied across headings, greetings, navigation, KPIs, forms, buttons, tables, dialogs, charts, and checkout totals (`400 / 500 / 600 / 700`), ensuring genuine DM Sans rendering both online and offline. Financial figures use tabular numerals (`.rf-tabular` / `font-variant-numeric: tabular-nums`). Monospace fallback is reserved strictly for SKU codes, barcodes, and raw device strings.
+- **Iconography (`Lucide React`):** Clean outline icons standardized at `stroke-width: 1.75`. Tinted backgrounds are applied selectively (KPI focal icons and standalone vertical Quick Actions) rather than boxing every inline or navigation icon. Zero emojis.
+- **Surfaces & Elevation:** Warm airy off-white canvas (`#F6F5F1`) paired with softly floating white cards (`#FFFFFF`, `box-shadow: var(--shadow-card)`, ultra-subtle `border-ink/[0.06]` boundaries) and consistent `10px / 12px / 14px` radii.
+- **Navigation Shell:** Airy white vertical sidebar (`252px` expanded / `76px` collapsed icon rail, slide-over drawer on mobile) with soft active state highlighting, 4 logical retail groups (*Core*, *Catalogue*, *Operations*, *System*), and a bottom Store Context Card.
+- **Accessibility & Ergonomics:** WCAG AA contrast across text and buttons, `>= 44px` touch targets (`min-h-11 min-w-11`), visible `focus-visible:ring-2` keyboard focus rings, focus-trapped modals, skip-to-main-content link, and `prefers-reduced-motion` support.
 
-## 2. Visual Direction (`Dashboard_Design.png`)
-
-- Compact dark vertical left sidebar (`#182024`, `236px` expanded / `72px` compact icon rail on tablet & desktop, slide-over drawer on mobile).
-- Warm neutral outer canvas (`#F6F5F1`) with crisp white surfaces (`#FFFFFF`) and subtle warm-neutral secondary surfaces (`#FAF9F5`).
-- Warm orange primary actions (`#D4570D`, hover `#B84708`, white text at 4.6:1 contrast).
-- Soft yellow secondary highlights (`#FEF5D4` surface, `#F2D675` border, `#6E4B05` ink at >6.8:1 contrast).
-- Neutral grey hairline borders (`#E5E3DD`), restrained shadows (`0 1px 2px rgba(24,32,36,0.04)`), and consistent `10px–14px` corner radii (`10px` controls, `12px` KPIs/inner panels, `14px` cards/modals).
-- Lucide React icons only.
-
-## 3. Token Source (`src/design-system/tokens.ts` & `src/index.css`)
+## 2. Colour Tokens (`src/design-system/tokens.ts` & `src/index.css`)
 
 | Role | Token | Value |
 | --- | --- | --- |
-| Sidebar Background | `--color-sidebar` | `#182024` |
 | Workspace Canvas | `--color-canvas` | `#F6F5F1` |
-| Primary Surface | `--color-surface` | `#FFFFFF` |
-| Neutral Border | `--color-line` | `#E5E3DD` |
+| Floating Card & Sidebar Surface | `--color-surface` | `#FFFFFF` |
+| Subtle Secondary Surface | `--color-surface-subtle` | `#FAF9F6` |
+| Neutral Hairline Border | `--color-line` | `#EAE8E2` |
 | Primary Ink | `--color-ink` | `#182024` |
-| Muted Ink | `--color-ink-muted` | `#525D65` |
-| Primary Action (Orange) | `--color-brand` | `#D4570D` |
-| Soft Highlight (Yellow) | `--color-highlight` | `#FEF5D4` |
+| Muted Secondary Ink | `--color-ink-muted` | `#556068` |
+| Primary Brand Action (Orange) | `--color-brand` (`brandAction`) | `#C2410C` (brand mark `#D4570D`) |
+| Primary Soft Tint | `--color-brand-soft` | `#FFF4ED` |
+| Secondary Accent (Forest Green) | `--color-accent` | `#1F6F50` (soft `#EEF7F3`, ink `#144D37`) |
+| Soft Highlight (Warm Yellow) | `--color-highlight` | `#FEF5D4` (ink `#6E4B05`) |
+| Dark Contrast Accent | `--color-sidebar` | `#182024` |
 | Control / Card / Panel Radius | `--radius-control` / `--radius-card` / `--radius-panel` | `10px` / `12px` / `14px` |
-| Card Shadow | `--shadow-card` | `0 1px 2px rgba(24, 32, 36, 0.04)` |
 
-## 4. Reusable Components (`src/components/ui/`)
+## 3. Reusable Components (`src/components/ui/`)
 
-`Button`, `Card`, `TextField`, `SelectField`, `KpiCard`, `DataTable`, `Skeleton` (`TableSkeleton`), `EmptyState`, `ErrorState`, `FixtureNotice`, `Modal` (focus-trapped), `SalesTrendChart`, and `ToastNotice`.
+`Button` (`primary`, `secondary`, `accent`, `highlight`, `ghost`, `danger`), `Card`, `TextField`, `SelectField`, `KpiCard` (`brand`, `accent`, `highlight`, `neutral`, `warn`), `DataTable`, `Skeleton` (`TableSkeleton`), `EmptyState`, `ErrorState`, `FixtureNotice`, `Modal` (focus-trapped), `Pagination`, `PermissionDeniedState`, `SalesTrendChart`, and `ToastNotice`.
 
-## 5. Application Shell Navigation (11 Modules)
+## 4. Application Shell Navigation (11 Modules)
 
-`Dashboard`, `Point of Sale`, `Products`, `Inventory`, `Sales`, `Customers`, `Suppliers`, `Staff`, `Cash Management`, `Reports` (operational only — no tax/fiscal pages), and `Settings` (includes an interactive Design System tab).
+- **Core:** `Dashboard`, `Point of Sale`
+- **Catalogue:** `Products`, `Inventory`, `Suppliers`
+- **Operations:** `Sales`, `Cash Management`, `Customers`, `Reports` (operational only — no tax/fiscal pages)
+- **System:** `Staff`, `Settings` (includes an interactive Design System tab)

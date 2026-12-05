@@ -1,56 +1,83 @@
 @import "tailwindcss";
 
 @theme {
-  --font-heading: "Rubik", system-ui, -apple-system, sans-serif;
-  --font-sans: "Nunito Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-heading: "DM Sans Variable", "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --color-sidebar: #182024;
-  --color-sidebar-hover: #222d33;
-  --color-sidebar-border: #2a363d;
+  /* Warm Espresso & Ivory Neutrals (built around Clay Brown #6B352A & Soft Butter #FFF1A6) */
+  --color-sidebar: #231917;
+  --color-sidebar-hover: #322421;
+  --color-sidebar-border: #3E2D29;
 
-  --color-canvas: #f6f5f1;
+  --color-canvas: #faf8f4;
   --color-surface: #ffffff;
-  --color-surface-subtle: #faf9f5;
-  --color-line: #e5e3dd;
-  --color-line-strong: #d3cfc6;
+  --color-surface-subtle: #f5f1e9;
+  --color-line: #eae2d6;
+  --color-line-strong: #d6c9b8;
 
-  --color-ink: #182024;
-  --color-ink-muted: #525d65;
+  --color-ink: #231917;
+  --color-ink-muted: #6a5b56;
 
-  --color-brand: #c2410c;
-  --color-brand-hover: #a33608;
-  --color-brand-soft: #fff2e8;
+  /* Official Primary Brand — Clay Brown #6B352A */
+  --color-brand: #6b352a;
+  --color-brand-hover: #562920;
+  --color-brand-deep: #431f18;
+  --color-brand-soft: #f6ece9;
+  --color-brand-border: #e0c6be;
 
-  --color-highlight: #fef5d4;
-  --color-highlight-border: #f2d675;
-  --color-highlight-strong: #f4c430;
-  --color-highlight-ink: #6e4b05;
+  /* Official Complementary Accent — Warm Clay & Soft Butter #FFF1A6 */
+  --color-accent: #8d5544;
+  --color-accent-hover: #734234;
+  --color-accent-soft: #fff1a6;
+  --color-accent-border: #edd979;
+  --color-accent-ink: #6b352a;
 
-  --color-status-ok: #15803d;
-  --color-status-ok-bg: #ecfdf3;
-  --color-status-warn: #b45309;
-  --color-status-warn-bg: #fffbeb;
-  --color-status-danger: #b91c1c;
-  --color-status-danger-bg: #fef2f2;
+  /* Official Complementary Brand Surface — Soft Butter #FFF1A6 */
+  --color-highlight: #fff1a6;
+  --color-highlight-hover: #fbe685;
+  --color-highlight-soft: #fff9d9;
+  --color-highlight-border: #edd979;
+  --color-highlight-strong: #e4c954;
+  --color-highlight-ink: #431f18;
+
+  /* Restrained Functional Status Colors (never decorative brand accents) */
+  --color-status-ok: #2e6b47;
+  --color-status-ok-bg: #eef7f1;
+  --color-status-ok-border: #c5e3cf;
+  --color-status-warn: #9a5b13;
+  --color-status-warn-bg: #fdf6e7;
+  --color-status-warn-border: #eed49b;
+  --color-status-danger: #b42318;
+  --color-status-danger-hover: #912018;
+  --color-status-danger-bg: #fef3f2;
+  --color-status-danger-border: #fecdca;
 
   --radius-control: 10px;
   --radius-card: 12px;
   --radius-panel: 14px;
 
-  --shadow-card: 0 1px 2px rgba(24, 32, 36, 0.04);
-  --shadow-popover: 0 8px 24px rgba(24, 32, 36, 0.08);
+  --shadow-card: 0 2px 12px rgba(67, 31, 24, 0.04), 0 1px 2px rgba(67, 31, 24, 0.025);
+  --shadow-card-hover: 0 10px 26px rgba(67, 31, 24, 0.08), 0 2px 6px rgba(67, 31, 24, 0.035);
+  --shadow-popover: 0 18px 40px rgba(35, 25, 23, 0.14), 0 2px 8px rgba(35, 25, 23, 0.06);
+  --shadow-brand: 0 4px 14px rgba(107, 53, 42, 0.24), 0 1px 2px rgba(107, 53, 42, 0.14);
+
+  --ease-rf: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-rf-snap: cubic-bezier(0.45, 0, 0.15, 1);
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
+    font-optical-sizing: auto;
     color: var(--color-ink);
     background-color: var(--color-canvas);
     overflow-x: hidden;
   }
 
   body {
+    font-family: var(--font-sans);
+    font-optical-sizing: auto;
     overflow-x: hidden;
   }
 
@@ -60,6 +87,10 @@
   h4 {
     font-family: var(--font-heading);
     text-wrap: balance;
+  }
+
+  svg.lucide {
+    stroke-width: 1.75;
   }
 
   button:not(:disabled),
@@ -77,8 +108,36 @@
   box-shadow: var(--shadow-card);
 }
 
+.rf-card-shadow-hover {
+  box-shadow: var(--shadow-card-hover);
+}
+
 .rf-popover-shadow {
   box-shadow: var(--shadow-popover);
+}
+
+.rf-brand-shadow {
+  box-shadow: var(--shadow-brand);
+}
+
+@keyframes rf-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.rf-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-subtle) 25%,
+    var(--color-line) 50%,
+    var(--color-surface-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: rf-shimmer 1.6s var(--ease-rf) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -12,7 +12,7 @@ export function ErrorState({ title, message, retryLabel, onRetry }: ErrorStatePr
   return (
     <div
       role="alert"
-      className="rounded-[12px] bg-status-danger-bg border border-[#fecaca] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      className="rounded-[12px] bg-status-danger-bg border border-status-danger-border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
     >
       <div className="flex items-start gap-3 min-w-0">
         <AlertTriangle

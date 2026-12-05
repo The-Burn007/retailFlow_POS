@@ -39,12 +39,10 @@ export function PermissionDeniedState({
 
         <div className="space-y-3 flex-1 min-w-0">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-brand">
-              {t.permissionDenied.codeLabel}
-            </p>
+            <p className="text-xs font-semibold text-brand">{t.permissionDenied.codeLabel}</p>
             <h1
               id="rf-permission-denied-heading"
-              className="mt-1 font-heading text-xl font-semibold text-ink tracking-tight"
+              className="mt-1 font-heading text-xl sm:text-2xl font-bold text-ink tracking-tight"
             >
               {t.permissionDenied.title}
             </h1>

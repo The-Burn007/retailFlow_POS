@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
+import { RF_EASE } from './MotionPrimitives.tsx';
 
 interface ModalProps {
   open: boolean;
@@ -32,19 +34,22 @@ export function Modal({
     if (!open) return;
 
     previousFocusRef.current = document.activeElement as HTMLElement | null;
-    const dialogEl = dialogRef.current;
-    if (dialogEl) {
-      const firstFocusable = dialogEl.querySelector<HTMLElement>(
-        'input, select, textarea, button:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      (firstFocusable ?? dialogEl).focus();
-    }
+    const raf = window.requestAnimationFrame(() => {
+      const dialogEl = dialogRef.current;
+      if (dialogEl) {
+        const firstFocusable = dialogEl.querySelector<HTMLElement>(
+          'input, select, textarea, button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        (firstFocusable ?? dialogEl).focus();
+      }
+    });
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         onClose();
         return;
       }
+      const dialogEl = dialogRef.current;
       if (event.key === 'Tab' && dialogEl) {
         const focusables = dialogEl.querySelectorAll<HTMLElement>(
           'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
@@ -64,45 +69,57 @@ export function Modal({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
+      window.cancelAnimationFrame(raf);
       window.removeEventListener('keydown', handleKeyDown);
       previousFocusRef.current?.focus();
     };
   }, [open, onClose]);
 
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#182024]/50"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className={`w-full ${sizeClasses[size]} rounded-[14px] bg-surface border border-line rf-popover-shadow max-h-[90vh] flex flex-col focus:outline-none`}
-      >
-        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-line">
-          <h2 id={titleId} className="text-base font-semibold text-ink">
-            {title}
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={closeLabel}
-            className="min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-subtle transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+    <AnimatePresence>
+      {open ? (
+        <motion.div
+          key="rf-modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18, ease: RF_EASE }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/45 backdrop-blur-[4px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              onClose();
+            }
+          }}
+        >
+          <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.22, ease: RF_EASE }}
+            className={`w-full ${sizeClasses[size]} rounded-[14px] bg-surface border border-line rf-popover-shadow max-h-[90vh] flex flex-col focus:outline-none`}
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="p-6 overflow-y-auto">{children}</div>
-      </div>
-    </div>
+            <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-line/80">
+              <h2 id={titleId} className="text-lg font-semibold text-ink tracking-tight">
+                {title}
+              </h2>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={closeLabel}
+                className="min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-ink-muted hover:text-brand hover:bg-brand-soft/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto">{children}</div>
+          </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   );
 }

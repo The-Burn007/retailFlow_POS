@@ -20,6 +20,7 @@ import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { ROLE_PERMISSIONS, type Permission } from '../../shared/permissions.ts';
 import { apiClient, type IssuedResetTokenResponse } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import type {
   ActivityLogRecord,
   StaffMember,
@@ -64,6 +65,53 @@ const ALL_PERMISSION_ROWS: Array<{ key: Permission; es: string; en: string }> = 
   { key: 'activity:view_all', es: 'Auditar actividad de toda la tienda', en: 'Audit full-shop activity logs' },
   { key: 'shop:update', es: 'Editar perfil de tienda y configuración', en: 'Edit shop profile & settings' },
 ];
+
+function formatActivityAction(action: string, locale: SupportedLocale): string {
+  const map: Record<string, { es: string; en: string }> = {
+    'auth.login': { es: 'Inicio de sesión', en: 'Signed in' },
+    'auth.logout': { es: 'Cierre de sesión', en: 'Signed out' },
+    'auth.password_changed': { es: 'Cambio de contraseña', en: 'Password changed' },
+    'auth.password_reset': { es: 'Restablecimiento de contraseña', en: 'Password reset' },
+    'staff.created': { es: 'Empleado creado', en: 'Staff member created' },
+    'staff.role_updated': { es: 'Rol actualizado', en: 'Role updated' },
+    'staff.status_updated': { es: 'Estado de empleado cambiado', en: 'Staff status updated' },
+    'staff.reset_issued': { es: 'Código de restablecimiento generado', en: 'Reset code generated' },
+    'terminal.created': { es: 'Caja registrada', en: 'Terminal registered' },
+    'terminal.status_updated': { es: 'Estado de caja cambiado', en: 'Terminal status updated' },
+    'shop.updated': { es: 'Datos de la tienda actualizados', en: 'Shop profile updated' },
+    'product.created': { es: 'Producto creado', en: 'Product created' },
+    'product.updated': { es: 'Producto actualizado', en: 'Product updated' },
+    'product.deleted': { es: 'Producto eliminado', en: 'Product deleted' },
+    'sale.completed': { es: 'Venta completada', en: 'Sale completed' },
+    'sale.cancelled': { es: 'Venta cancelada', en: 'Sale cancelled' },
+    'sale.refunded': { es: 'Devolución registrada', en: 'Refund recorded' },
+    'cash_shift.opened': { es: 'Turno de caja abierto', en: 'Cash shift opened' },
+    'cash_shift.closed': { es: 'Turno de caja cerrado', en: 'Cash shift closed' },
+    'cash_shift.movement': { es: 'Movimiento de caja registrado', en: 'Cash movement recorded' },
+    'cash_drawer.opened': { es: 'Cajón portamonedas abierto', en: 'Cash drawer opened' },
+    'inventory.movement': { es: 'Movimiento de stock registrado', en: 'Stock movement recorded' },
+    'inventory.count': { es: 'Recuento de inventario guardado', en: 'Stock count saved' },
+  };
+  if (map[action]) return map[action][locale];
+  return action.replace(/[._]/g, ' ');
+}
+
+function formatActivityTarget(targetType: string, targetId: string, locale: SupportedLocale): string {
+  const labels: Record<string, { es: string; en: string }> = {
+    staff: { es: 'Empleado', en: 'Staff' },
+    staff_user: { es: 'Empleado', en: 'Staff' },
+    terminal: { es: 'Caja', en: 'Terminal' },
+    shop: { es: 'Tienda', en: 'Shop' },
+    product: { es: 'Producto', en: 'Product' },
+    category: { es: 'Categoría', en: 'Category' },
+    sale: { es: 'Venta', en: 'Sale' },
+    refund: { es: 'Devolución', en: 'Refund' },
+    cash_shift: { es: 'Turno de caja', en: 'Cash shift' },
+    hardware: { es: 'Dispositivo', en: 'Device' },
+  };
+  const label = labels[targetType]?.[locale] ?? targetType.replace(/_/g, ' ');
+  return targetId ? `${label} #${targetId}` : label;
+}
 
 export function StaffTerminalsView({
   staffList,
@@ -156,13 +204,16 @@ export function StaffTerminalsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to load activity logs.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo cargar el registro de actividad.',
+            en: 'Could not load the activity log.',
+          }),
         });
       }
     } finally {
       setLoadingLogs(false);
     }
-  }, [getToken, handleApiAuthError, isAuthenticated]);
+  }, [getToken, handleApiAuthError, isAuthenticated, locale]);
 
   useEffect(() => {
     if (isAuthenticated && activeTab === 'activity') {
@@ -208,7 +259,10 @@ export function StaffTerminalsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to create staff account.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo crear la cuenta del empleado.',
+            en: 'Could not create the staff account.',
+          }),
         });
       }
     } finally {
@@ -227,7 +281,10 @@ export function StaffTerminalsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to update role.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo cambiar el rol.',
+            en: 'Could not update the role.',
+          }),
         });
       }
     }
@@ -248,7 +305,10 @@ export function StaffTerminalsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to update staff status.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo actualizar el estado del empleado.',
+            en: 'Could not update staff status.',
+          }),
         });
       }
     }
@@ -265,7 +325,10 @@ export function StaffTerminalsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to issue reset code.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo generar el código de restablecimiento.',
+            en: 'Could not generate a reset code.',
+          }),
         });
       }
     }
@@ -302,7 +365,10 @@ export function StaffTerminalsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to register terminal.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo registrar la caja.',
+            en: 'Could not register the terminal.',
+          }),
         });
       }
     } finally {
@@ -321,7 +387,10 @@ export function StaffTerminalsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to update terminal.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo actualizar la caja.',
+            en: 'Could not update the terminal.',
+          }),
         });
       }
     }
@@ -342,7 +411,9 @@ export function StaffTerminalsView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.staff.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.staff.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.staff.subtitle}</p>
         </div>
 
@@ -402,7 +473,7 @@ export function StaffTerminalsView({
           label={t.staff.kpiOwners}
           value={String(staffStats.owners)}
           icon={<ShieldCheck className="w-5 h-5" />}
-          tone="highlight"
+          tone="accent"
         />
         <KpiCard
           label={t.staff.kpiManagers}
@@ -644,7 +715,6 @@ export function StaffTerminalsView({
                         <p className="text-sm font-medium text-ink">
                           {locale === 'es' ? row.es : row.en}
                         </p>
-                        <p className="font-mono text-[11px] text-ink-muted">{row.key}</p>
                       </td>
                       {roles.map((r) => {
                         const granted = ROLE_PERMISSIONS[r].has(row.key);
@@ -749,15 +819,17 @@ export function StaffTerminalsView({
                       <td className="py-3 pr-4 text-xs text-ink whitespace-nowrap">
                         <span className="font-medium">{log.actorEmail || '—'}</span>
                         {log.actorRole ? (
-                          <span className="text-ink-muted"> · {log.actorRole}</span>
+                          <span className="text-ink-muted">
+                            {' '}
+                            · {roleLabels[log.actorRole as StaffRole] ?? log.actorRole}
+                          </span>
                         ) : null}
                       </td>
-                      <td className="py-3 pr-4 font-mono text-xs text-ink whitespace-nowrap">
-                        {log.action}
+                      <td className="py-3 pr-4 text-xs font-medium text-ink whitespace-nowrap">
+                        {formatActivityAction(log.action, locale)}
                       </td>
-                      <td className="py-3 font-mono text-xs text-ink-muted whitespace-nowrap">
-                        {log.targetType}
-                        {log.targetId ? `:${log.targetId}` : ''}
+                      <td className="py-3 text-xs text-ink-muted whitespace-nowrap">
+                        {formatActivityTarget(log.targetType, log.targetId, locale)}
                       </td>
                     </tr>
                   ))}
@@ -891,7 +963,7 @@ export function StaffTerminalsView({
           <TextField
             id="rf-terminal-name"
             label={t.staff.terminalName}
-            placeholder="Checkout 02"
+            placeholder={locale === 'es' ? 'Caja 02' : 'Checkout 02'}
             value={name}
             onChange={(e) => setName(e.target.value)}
             required

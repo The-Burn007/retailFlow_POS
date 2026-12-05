@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,6 +16,7 @@ import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
 import { useOffline } from '../../lib/offline/OfflineContext.tsx';
 import { apiClient } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { formatDateTime, formatEurCents } from '../../shared/format.ts';
 import type { SupportedLocale } from '../../shared/types.ts';
 import { Card } from '../../components/ui/Card.tsx';
@@ -142,7 +144,10 @@ export function SettingsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to save shop settings.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudieron guardar los ajustes de la tienda.',
+            en: 'Could not save shop settings.',
+          }),
         });
       }
     } finally {
@@ -174,7 +179,10 @@ export function SettingsView({
       if (!handleApiAuthError(error)) {
         setNotice({
           tone: 'error',
-          message: error instanceof Error ? error.message : 'Unable to change password.',
+          message: formatUserError(error, locale, {
+            es: 'No se pudo cambiar la contraseña.',
+            en: 'Could not change the password.',
+          }),
         });
       }
     } finally {
@@ -197,12 +205,18 @@ export function SettingsView({
     if (result.conflicts > 0) {
       setNotice({
         tone: 'error',
-        message: `${result.synced} synced, ${result.conflicts} conflict(s) require resolution.`,
+        message:
+          locale === 'es'
+            ? `${result.synced} sincronizados y ${result.conflicts} con cambios pendientes de revisar.`
+            : `${result.synced} synced and ${result.conflicts} need your review.`,
       });
     } else if (result.failed > 0) {
       setNotice({
         tone: 'error',
-        message: `${result.synced} synced, ${result.failed} failed (${result.deadLettered} dead-letter).`,
+        message:
+          locale === 'es'
+            ? `${result.synced} sincronizados y ${result.failed} no se pudieron enviar.`
+            : `${result.synced} synced and ${result.failed} could not be sent.`,
       });
     } else {
       setNotice({ tone: 'success', message: t.settings.syncSuccess });
@@ -233,57 +247,50 @@ export function SettingsView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-ink tracking-tight">{t.settings.title}</h1>
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+            {t.settings.title}
+          </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.settings.subtitle}</p>
         </div>
 
         <div
           role="tablist"
           aria-label={t.settings.title}
-          className="inline-flex items-center p-1 rounded-[10px] bg-surface border border-line"
+          className="inline-flex items-center p-1 rounded-[10px] bg-surface border border-line rf-card-shadow"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'general'}
-            onClick={() => setActiveTab('general')}
-            className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              activeTab === 'general'
-                ? 'bg-brand text-white'
-                : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Store className="w-4 h-4" aria-hidden="true" />
-            <span>{t.settings.tabGeneral}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'hardware'}
-            onClick={() => setActiveTab('hardware')}
-            className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              activeTab === 'hardware'
-                ? 'bg-brand text-white'
-                : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Cpu className="w-4 h-4" aria-hidden="true" />
-            <span>{t.settings.tabHardware}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'design-system'}
-            onClick={() => setActiveTab('design-system')}
-            className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              activeTab === 'design-system'
-                ? 'bg-brand text-white'
-                : 'text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Palette className="w-4 h-4" aria-hidden="true" />
-            <span>{t.settings.tabDesignSystem}</span>
-          </button>
+          {(
+            [
+              { id: 'general', label: t.settings.tabGeneral, icon: Store },
+              { id: 'hardware', label: t.settings.tabHardware, icon: Cpu },
+              { id: 'design-system', label: t.settings.tabDesignSystem, icon: Palette },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                  selected ? 'text-white' : 'text-ink-muted hover:text-brand'
+                }`}
+              >
+                {selected ? (
+                  <motion.span
+                    layoutId="rf-settings-tab-pill"
+                    transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                    className="absolute inset-0 rounded-[8px] bg-brand rf-brand-shadow"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <Icon className="relative z-10 w-4 h-4" aria-hidden="true" />
+                <span className="relative z-10">{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -461,8 +468,14 @@ export function SettingsView({
               <dl className="divide-y divide-line text-sm mb-5">
                 <div className="py-2.5 flex items-center justify-between gap-2">
                   <dt className="text-ink-muted">{t.settings.offlineDriverLabel}</dt>
-                  <dd className="font-mono text-xs font-semibold text-ink uppercase">
-                    {driverName === 'sqlite' ? 'SQLite (Desktop)' : 'IndexedDB (Web)'}
+                  <dd className="text-xs font-semibold text-ink">
+                    {driverName === 'sqlite'
+                      ? locale === 'es'
+                        ? 'Almacenamiento local'
+                        : 'Local desktop storage'
+                      : locale === 'es'
+                        ? 'Almacenamiento del navegador'
+                        : 'Local browser storage'}
                   </dd>
                 </div>
                 <div className="py-2.5 flex items-center justify-between gap-2">
@@ -542,7 +555,7 @@ export function SettingsView({
                       <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
                         <span className="font-mono truncate">{sale.localReceiptRef}</span>
                         <span
-                          className={`font-semibold uppercase ${
+                          className={`font-semibold ${
                             sale.syncStatus === 'synced'
                               ? 'text-status-ok'
                               : sale.syncStatus === 'conflict' || sale.syncStatus === 'failed'
@@ -550,7 +563,21 @@ export function SettingsView({
                                 : 'text-ink-muted'
                           }`}
                         >
-                          {sale.syncStatus}
+                          {sale.syncStatus === 'synced'
+                            ? locale === 'es'
+                              ? 'Sincronizada'
+                              : 'Synced'
+                            : sale.syncStatus === 'conflict'
+                              ? locale === 'es'
+                                ? 'Revisión pendiente'
+                                : 'Needs review'
+                              : sale.syncStatus === 'failed'
+                                ? locale === 'es'
+                                  ? 'Error al sincronizar'
+                                  : 'Sync failed'
+                                : locale === 'es'
+                                  ? 'Pendiente'
+                                  : 'Pending'}
                         </span>
                       </div>
                       {sale.conflictWarning ? (
@@ -571,8 +598,14 @@ export function SettingsView({
                   {openConflicts.map((conflict) => (
                     <li key={conflict.id} className="pt-3 first:pt-0 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-semibold text-status-warn">
-                          {conflict.conflictCode}
+                        <span className="font-semibold text-status-warn">
+                          {conflict.conflictCode === 'OFFLINE_SALE_RECONCILIATION_WARNING'
+                            ? locale === 'es'
+                              ? 'Diferencia en venta sin conexión'
+                              : 'Offline sale difference'
+                            : locale === 'es'
+                              ? 'Revisión necesaria'
+                              : 'Review needed'}
                         </span>
                         <span className="font-mono text-[11px] text-ink-muted">
                           {conflict.resourceRef}
@@ -638,11 +671,21 @@ export function SettingsView({
                   {queue.map((item) => (
                     <li key={item.id} className="py-2.5 first:pt-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-semibold text-ink">
-                          {item.entity}:{item.operation}
+                        <span className="font-semibold text-ink">
+                          {item.entity === 'sale'
+                            ? locale === 'es'
+                              ? 'Venta'
+                              : 'Sale'
+                            : item.entity === 'product'
+                              ? locale === 'es'
+                                ? 'Producto'
+                                : 'Product'
+                              : locale === 'es'
+                                ? 'Cambio pendiente'
+                                : 'Pending change'}
                         </span>
                         <span
-                          className={`text-[11px] font-semibold uppercase ${
+                          className={`text-[11px] font-semibold ${
                             item.status === 'dead_letter'
                               ? 'text-status-danger'
                               : item.status === 'failed' || item.status === 'conflict'
@@ -650,15 +693,35 @@ export function SettingsView({
                                 : 'text-ink-muted'
                           }`}
                         >
-                          {item.status ?? 'pending'} · #{item.attempts}
+                          {item.status === 'dead_letter'
+                            ? locale === 'es'
+                              ? 'Requiere atención'
+                              : 'Needs attention'
+                            : item.status === 'failed'
+                              ? locale === 'es'
+                                ? 'Reintentando'
+                                : 'Retrying'
+                              : item.status === 'conflict'
+                                ? t.settings.offlineStatusConflict
+                                : locale === 'es'
+                                  ? 'En espera'
+                                  : 'Waiting'}
                         </span>
                       </div>
                       {item.lastError ? (
-                        <p className="text-[11px] text-ink-muted leading-snug">{item.lastError}</p>
+                        <p className="text-[11px] text-ink-muted leading-snug">
+                          {formatUserError(new Error(item.lastError), locale, {
+                            es: 'Pendiente de reintento al recuperar la conexión.',
+                            en: 'Will retry once connection is available.',
+                          })}
+                        </p>
                       ) : null}
                       {item.nextRetryAt ? (
-                        <p className="font-mono text-[11px] text-ink-muted">
-                          Next retry: {formatDateTime(item.nextRetryAt, locale)}
+                        <p className="text-[11px] text-ink-muted">
+                          {locale === 'es' ? 'Próximo intento: ' : 'Next try: '}
+                          <span className="font-mono rf-tabular">
+                            {formatDateTime(item.nextRetryAt, locale)}
+                          </span>
                         </p>
                       ) : null}
                       {item.status === 'failed' || item.status === 'dead_letter' ? (

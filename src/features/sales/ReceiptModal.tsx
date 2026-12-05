@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Archive, Printer, ReceiptText } from 'lucide-react';
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
 import { useAuth } from '../../lib/auth/AuthContext.tsx';
-import { apiClient, ApiError } from '../../lib/api.ts';
+import { apiClient } from '../../lib/api.ts';
+import { formatUserError } from '../../lib/errors.ts';
 import { BrowserPrintPreviewAdapter } from '../../lib/hardware/printer.ts';
 import type { PrinterAvailabilityCheck, ReceiptDocument } from '../../shared/hardware/types.ts';
 import { formatDateTime, formatEurCents } from '../../shared/format.ts';
@@ -183,17 +184,17 @@ export function ReceiptModal({
       });
       setPrintStatus({
         tone: 'success',
-        message: `${t.sales.printSuccessEscPos} (${result.jobId} · ${result.bytesWritten} B${result.mode === 'simulated' ? ` · ${t.hardware.badgeSimulated}` : ''})`,
+        message: `${t.sales.printSuccessEscPos}${result.mode === 'simulated' ? ` (${t.hardware.badgeSimulated})` : ''}`,
       });
     } catch (error) {
       if (!handleApiAuthError(error)) {
-        const message =
-          error instanceof ApiError
-            ? `${t.sales.printErrorTitle}: ${error.message}`
-            : error instanceof Error
-              ? `${t.sales.printErrorTitle}: ${error.message}`
-              : t.sales.printErrorTitle;
-        setPrintStatus({ tone: 'error', message });
+        setPrintStatus({
+          tone: 'error',
+          message: formatUserError(error, locale, {
+            es: t.sales.printErrorTitle,
+            en: t.sales.printErrorTitle,
+          }),
+        });
       }
     } finally {
       setPrinting(false);
@@ -206,7 +207,7 @@ export function ReceiptModal({
     if (!result.ok) {
       setPrintStatus({
         tone: 'error',
-        message: result.errorMessage ?? t.sales.printErrorTitle,
+        message: t.sales.printErrorTitle,
       });
     }
   };
@@ -228,7 +229,10 @@ export function ReceiptModal({
       if (!handleApiAuthError(error)) {
         setPrintStatus({
           tone: 'error',
-          message: error instanceof Error ? error.message : t.pos.cashDrawerUnsupported,
+          message: formatUserError(error, locale, {
+            es: t.pos.cashDrawerUnsupported,
+            en: t.pos.cashDrawerUnsupported,
+          }),
         });
       }
     } finally {
