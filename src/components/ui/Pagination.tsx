@@ -33,7 +33,7 @@ export function Pagination({
       aria-label="Pagination"
       className="pt-4 mt-4 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
-      <p className="text-xs text-ink-muted rf-tabular">{summaryText}</p>
+      <p className="text-xs font-medium text-ink-muted rf-tabular">{summaryText}</p>
 
       <div className="flex flex-wrap items-center gap-2">
         {onPageSizeChange ? (
@@ -42,7 +42,7 @@ export function Pagination({
             <select
               value={pageSize}
               onChange={(e) => onPageSizeChange(Number(e.target.value))}
-              className="min-h-11 rounded-[10px] border border-line bg-surface px-2.5 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-11 rounded-[10px] border border-line-strong bg-white px-2.5 text-xs font-semibold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <option value={10}>10</option>
               <option value={20}>20</option>
@@ -61,7 +61,7 @@ export function Pagination({
           >
             {prevLabel}
           </Button>
-          <span className="px-2.5 text-xs font-semibold rf-tabular text-ink">
+          <span className="px-2.5 text-xs font-bold rf-tabular text-brand">
             {page} / {totalPages}
           </span>
           <Button

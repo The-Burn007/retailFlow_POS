@@ -24,10 +24,12 @@ import {
   ReceiptText,
   RefreshCw,
   ScanBarcode,
+  Search,
   ShoppingBag,
   Split,
   Trash2,
   WifiOff,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
@@ -75,6 +77,7 @@ import {
   saleRecordToReceiptData,
   type ReceiptPreviewData,
 } from '../sales/ReceiptModal.tsx';
+import { PosCartThumbnail, PosProductTile } from './PosProductTile.tsx';
 
 interface PosFoundationViewProps {
   products: ProductRecord[];
@@ -148,6 +151,16 @@ export function PosFoundationView({
   const [cartLines, setCartLines] = useState<CartLine[]>([]);
   const [clientSaleUuid, setClientSaleUuid] = useState<string>(() => generateClientUuid('sale'));
   const [activeDraftSale, setActiveDraftSale] = useState<SaleRecord | null>(null);
+  const [justAddedProductId, setJustAddedProductId] = useState<number | null>(null);
+  const justAddedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (justAddedTimerRef.current !== null) {
+        window.clearTimeout(justAddedTimerRef.current);
+      }
+    };
+  }, []);
 
   // Payment controls
   const [checkoutMode, setCheckoutMode] = useState<CheckoutMode>('cash');
@@ -425,6 +438,15 @@ export function PosFoundationView({
       }
       return [...prev, { product, quantity: 1 }];
     });
+
+    setJustAddedProductId(product.id);
+    if (justAddedTimerRef.current !== null) {
+      window.clearTimeout(justAddedTimerRef.current);
+    }
+    justAddedTimerRef.current = window.setTimeout(() => {
+      setJustAddedProductId(null);
+      justAddedTimerRef.current = null;
+    }, 420);
   };
 
   const adjustQuantity = (productId: number, delta: number) => {
@@ -1180,13 +1202,18 @@ export function PosFoundationView({
         />
       ) : null}
 
-      {/* Dual-Pane High-Speed POS Workstation Grid */}
+      {/* Dual-Pane Visual POS Workstation: Image-First Gallery + Compact Sticky Cart */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left Pane: Barcode Scanner + Category Filters + Touch Product Grid */}
-        <div className="xl:col-span-7 space-y-4 min-w-0">
-          <Card>
-            <form onSubmit={handleBarcodeSubmit} className="flex flex-col sm:flex-row gap-3">
-              <div className="flex-1 min-w-0">
+        {/* Left Pane (67% desktop): Compact Search/Scanner + Category Tabs + Large Photo Grid */}
+        <div className="xl:col-span-8 space-y-4 min-w-0">
+          {/* Compact Search, Barcode Scanner & Category Navigation Bar */}
+          <div className="rounded-[12px] bg-surface border border-line rf-card-shadow p-3.5 sm:p-4 space-y-3">
+            <form onSubmit={handleBarcodeSubmit} className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
                 <input
                   ref={scannerInputRef}
                   type="text"
@@ -1198,8 +1225,22 @@ export function PosFoundationView({
                   }}
                   placeholder={t.pos.scannerPlaceholder}
                   aria-label={t.pos.scannerPlaceholder}
-                  className="w-full min-h-11 rounded-[10px] border border-line bg-surface-subtle px-3.5 py-2 text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="w-full min-h-11 rounded-[10px] border border-line bg-surface-subtle pl-10 pr-10 py-2 text-sm text-ink placeholder:text-ink-muted/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 />
+                {scanQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScanQuery('');
+                      setScanFeedback(null);
+                      scannerInputRef.current?.focus();
+                    }}
+                    aria-label={locale === 'es' ? 'Limpiar búsqueda' : 'Clear search'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[8px] flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                ) : null}
               </div>
               <Button
                 type="submit"
@@ -1212,47 +1253,92 @@ export function PosFoundationView({
             </form>
 
             {scanFeedback ? (
-              <p role="alert" className="mt-3 text-xs font-medium text-status-warn">
+              <p role="alert" className="text-xs font-medium text-status-warn">
                 {scanFeedback}
               </p>
             ) : null}
 
-            {/* Category Filter Tabs with smooth Clay Brown active highlight */}
-            <div role="group" aria-label="Categories" className="mt-4 flex flex-wrap gap-2">
-              {categories.map((cat) => {
-                const isSelected = selectedCategory === cat;
-                const label = cat === '__all__' ? t.common.allCategories : cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    aria-pressed={isSelected}
-                    className={`relative min-h-11 px-3.5 rounded-[10px] text-xs font-semibold transition-colors duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                      isSelected
-                        ? 'text-white'
-                        : 'bg-surface-subtle text-ink-muted border border-line hover:text-brand hover:bg-highlight-soft/70'
-                    }`}
-                  >
-                    {isSelected ? (
-                      <motion.span
-                        layoutId="rf-pos-category-pill"
-                        transition={{ type: 'spring', stiffness: 520, damping: 38 }}
-                        className="absolute inset-0 rounded-[10px] bg-brand rf-brand-shadow"
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                    <span className="relative z-10">{label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {/* Compact Category Filter Strip */}
+            <div className="flex items-center justify-between gap-3">
+              <div
+                role="group"
+                aria-label="Categories"
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-wrap"
+              >
+                {categories.map((cat) => {
+                  const isSelected = selectedCategory === cat;
+                  const label = cat === '__all__' ? t.common.allCategories : cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      aria-pressed={isSelected}
+                      className={`relative min-h-11 px-3.5 rounded-[10px] text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                        isSelected
+                          ? 'text-highlight'
+                          : 'bg-surface-subtle text-ink-muted border border-line hover:text-brand hover:bg-highlight-soft/70'
+                      }`}
+                    >
+                      {isSelected ? (
+                        <motion.span
+                          layoutId="rf-pos-category-pill"
+                          transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                          className="absolute inset-0 rounded-[10px] bg-brand rf-brand-shadow"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      <span className="relative z-10">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-            {/* Fast Touch Product Tiles */}
-            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              <span className="hidden sm:inline text-xs text-ink-muted rf-tabular whitespace-nowrap shrink-0">
+                {visibleProducts.length}
+              </span>
+            </div>
+          </div>
+
+          {/* Spacious Image-First Product Grid */}
+          {visibleProducts.length === 0 ? (
+            <div className="rounded-[12px] bg-surface border border-line rf-card-shadow p-6">
+              <EmptyState
+                icon={<Search className="w-5 h-5" />}
+                title={locale === 'es' ? 'Sin resultados' : 'No products found'}
+                description={
+                  locale === 'es'
+                    ? 'Prueba con otro nombre, código de barras o categoría.'
+                    : 'Try a different name, barcode, or category.'
+                }
+                action={
+                  scanQuery || selectedCategory !== '__all__' ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setScanQuery('');
+                        setSelectedCategory('__all__');
+                        setScanFeedback(null);
+                      }}
+                    >
+                      {locale === 'es' ? 'Mostrar todos' : 'Show all products'}
+                    </Button>
+                  ) : null
+                }
+              />
+            </div>
+          ) : (
+            <motion.div
+              key={selectedCategory}
+              initial={{ opacity: 0.65, y: 3 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.14, ease: RF_EASE }}
+              className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 2xl:grid-cols-4 gap-4"
+            >
               {visibleProducts.map((product) => {
                 const outOfStock = !usingFixtures && product.stockQuantity <= 0;
-                const isLow =
+                const isLowStock =
                   !usingFixtures &&
                   product.stockQuantity > 0 &&
                   product.stockQuantity <= product.lowStockThreshold;
@@ -1260,95 +1346,63 @@ export function PosFoundationView({
                   cartLines.find((line) => line.product.id === product.id)?.quantity ?? 0;
 
                 return (
-                  <motion.button
+                  <PosProductTile
                     key={product.id}
-                    type="button"
-                    disabled={outOfStock || isCartLocked}
-                    whileHover={outOfStock || isCartLocked ? undefined : { y: -2 }}
-                    whileTap={outOfStock || isCartLocked ? undefined : { scale: 0.985 }}
-                    transition={{ duration: 0.14, ease: RF_EASE }}
-                    onClick={() => addProductToCart(product)}
-                    className={`relative min-h-[118px] p-4 rounded-[12px] border text-left flex flex-col justify-between gap-2.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                      outOfStock || isCartLocked
-                        ? 'border-line bg-surface-subtle/60 opacity-60 cursor-not-allowed'
-                        : inCartQty > 0
-                          ? 'border-brand/55 bg-highlight-soft/75 rf-card-shadow hover:rf-card-shadow-hover'
-                          : 'border-line bg-surface rf-card-shadow hover:rf-card-shadow-hover hover:border-brand/45'
-                    }`}
-                  >
-                    {inCartQty > 0 ? (
-                      <motion.span
-                        key={`${product.id}-${inCartQty}`}
-                        initial={{ scale: 0.8, opacity: 0.7 }}
-                        animate={{ scale: 1, opacity: 1 }}
-                        transition={{ duration: 0.16, ease: RF_EASE }}
-                        className="absolute -top-2 -right-2 min-w-6 h-6 px-1.5 rounded-full bg-brand text-highlight text-[11px] font-bold rf-tabular flex items-center justify-center shadow-[0_2px_6px_rgba(107,53,42,0.25)]"
-                      >
-                        {inCartQty}
-                      </motion.span>
-                    ) : null}
-
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-ink leading-snug line-clamp-2">
-                        {product.name}
-                      </p>
-                      <p className="mt-1 text-xs text-ink-muted truncate">
-                        <span className="font-mono">{product.sku}</span> · {product.category}
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-line/70">
-                      <span className="text-base font-bold rf-tabular text-brand">
-                        {formatEurCents(product.unitPriceCents, locale)}
-                      </span>
-                      <span
-                        className={`text-xs rf-tabular font-semibold ${
-                          outOfStock
-                            ? 'text-status-danger'
-                            : isLow
-                              ? 'text-status-warn'
-                              : 'text-ink-muted'
-                        }`}
-                      >
-                        {outOfStock
-                          ? t.pos.outOfStockLabel
-                          : `${product.stockQuantity} ${t.common.unitsShort}`}
-                      </span>
-                    </div>
-                  </motion.button>
+                    product={product}
+                    locale={locale}
+                    inCartQty={inCartQty}
+                    justAdded={justAddedProductId === product.id}
+                    outOfStock={outOfStock}
+                    isLowStock={isLowStock}
+                    disabled={isCartLocked}
+                    outOfStockLabel={t.pos.outOfStockLabel}
+                    unitsShortLabel={t.common.unitsShort}
+                    onSelect={addProductToCart}
+                  />
                 );
               })}
-            </div>
-          </Card>
+            </motion.div>
+          )}
         </div>
 
-        {/* Right Pane: Active Ticket + Payment Engine + Safety Reconciliation */}
-        <div className="xl:col-span-5 min-w-0">
+        {/* Right Pane (33% desktop): Compact Sticky Ticket + Payment Engine */}
+        <div className="xl:col-span-4 min-w-0 xl:sticky xl:top-[84px]">
           <Card
             title={
               activeDraftSale
                 ? `${t.pos.ticketTitle} · ${activeDraftSale.saleNumber}`
                 : t.pos.ticketTitle
             }
-            subtitle={shop?.name ?? 'RetailFlow Shop'}
+            subtitle={
+              cartLines.length > 0
+                ? `${cartLines.reduce((sum, line) => sum + line.quantity, 0)} ${t.common.unitsShort}`
+                : shop?.name ?? 'RetailFlow Shop'
+            }
             action={
               cartLines.length > 0 ? (
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={openCurrentReceiptPreview}
+                    aria-label={t.pos.receiptPreview}
                     icon={<ReceiptText className="w-4 h-4" />}
                   >
-                    {t.pos.receiptPreview}
+                    <span className="hidden sm:inline xl:hidden 2xl:inline">
+                      {t.pos.receiptPreview}
+                    </span>
                   </Button>
                   {isAuthenticated && !isCartLocked ? (
                     <Button
                       variant="ghost"
                       size="sm"
                       onClick={() => setSuspendPromptOpen(true)}
+                      aria-label={t.pos.suspendCart}
                       icon={<PauseCircle className="w-4 h-4" />}
                     >
-                      {t.pos.suspendCart}
+                      <span className="hidden sm:inline xl:hidden 2xl:inline">
+                        {t.pos.suspendCart}
+                      </span>
                     </Button>
                   ) : null}
                 </div>
@@ -1361,7 +1415,7 @@ export function PosFoundationView({
               </div>
             ) : null}
 
-            {/* Cart Items List with snappy slide/quantity feedback */}
+            {/* Compact Cart Items List with Thumbnail Confirmation & Snappy Quantity Updates */}
             {cartLines.length === 0 ? (
               <EmptyState
                 icon={<ShoppingBag className="w-5 h-5" />}
@@ -1369,7 +1423,7 @@ export function PosFoundationView({
                 description={t.pos.ticketEmptyBody}
               />
             ) : (
-              <ul className="divide-y divide-line max-h-[280px] overflow-y-auto pr-1">
+              <ul className="divide-y divide-line max-h-[300px] overflow-y-auto pr-1">
                 <AnimatePresence initial={false}>
                   {cartLines.map(({ product, quantity }, idx) => (
                     <motion.li
@@ -1378,44 +1432,58 @@ export function PosFoundationView({
                       initial={{ opacity: 0, y: -6 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, x: -12 }}
-                      transition={{ duration: 0.16, ease: RF_EASE }}
-                      className="py-3 first:pt-0 flex items-center justify-between gap-2"
+                      transition={{ duration: 0.15, ease: RF_EASE }}
+                      className="py-2.5 first:pt-0 space-y-2"
                     >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-ink truncate">{product.name}</p>
-                        <p className="text-xs rf-tabular text-ink-muted">
-                          {formatEurCents(product.unitPriceCents, locale)} × {quantity}
-                        </p>
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <PosCartThumbnail imageUrl={product.imageUrl} name={product.name} />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px] font-semibold text-ink leading-snug line-clamp-1">
+                              {product.name}
+                            </p>
+                            <p className="text-xs rf-tabular text-ink-muted">
+                              {formatEurCents(product.unitPriceCents, locale)} × {quantity}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="text-right rf-tabular text-sm font-bold text-ink shrink-0 pt-0.5">
+                          {formatEurCents(localTotals.lines[idx]?.lineTotalCents ?? 0, locale)}
+                        </span>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          disabled={isCartLocked}
-                          onClick={() => adjustQuantity(product.id, -1)}
-                          aria-label={`Decrease ${product.name}`}
-                          className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-highlight-soft hover:border-highlight-border active:scale-95 transition-all duration-100 disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <motion.span
-                          key={`${product.id}-qty-${quantity}`}
-                          initial={{ scale: 1.18 }}
-                          animate={{ scale: 1 }}
-                          transition={{ duration: 0.14, ease: RF_EASE }}
-                          className="w-7 text-center rf-tabular text-sm font-bold text-brand"
-                        >
-                          {quantity}
-                        </motion.span>
-                        <button
-                          type="button"
-                          disabled={isCartLocked}
-                          onClick={() => adjustQuantity(product.id, 1)}
-                          aria-label={`Increase ${product.name}`}
-                          className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-highlight-soft hover:border-highlight-border active:scale-95 transition-all duration-100 disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
+                      <div className="flex items-center justify-between gap-2 pl-[50px]">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isCartLocked}
+                            onClick={() => adjustQuantity(product.id, -1)}
+                            aria-label={`Decrease ${product.name}`}
+                            className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-highlight-soft hover:border-highlight-border active:scale-95 transition-all duration-100 disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <motion.span
+                            key={`${product.id}-qty-${quantity}`}
+                            initial={{ scale: 1.18 }}
+                            animate={{ scale: 1 }}
+                            transition={{ duration: 0.14, ease: RF_EASE }}
+                            className="w-7 text-center rf-tabular text-sm font-bold text-brand"
+                          >
+                            {quantity}
+                          </motion.span>
+                          <button
+                            type="button"
+                            disabled={isCartLocked}
+                            onClick={() => adjustQuantity(product.id, 1)}
+                            aria-label={`Increase ${product.name}`}
+                            className="min-w-11 min-h-11 rounded-[10px] border border-line bg-surface-subtle hover:bg-highlight-soft hover:border-highlight-border active:scale-95 transition-all duration-100 disabled:opacity-45 flex items-center justify-center text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
                         <button
                           type="button"
                           disabled={isCartLocked}
@@ -1426,10 +1494,6 @@ export function PosFoundationView({
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
-
-                      <span className="w-20 text-right rf-tabular text-sm font-bold text-ink shrink-0">
-                        {formatEurCents(localTotals.lines[idx]?.lineTotalCents ?? 0, locale)}
-                      </span>
                     </motion.li>
                   ))}
                 </AnimatePresence>

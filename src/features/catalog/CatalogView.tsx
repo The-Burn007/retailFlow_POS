@@ -897,7 +897,7 @@ export function CatalogView({
     <div className="space-y-6 max-w-full overflow-x-hidden">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+          <h1 className="text-2xl sm:text-[26px] font-bold text-brand tracking-tight leading-tight">
             {t.catalog.title}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.catalog.subtitle}</p>
@@ -950,7 +950,7 @@ export function CatalogView({
       </div>
 
       {!canWriteProducts ? (
-        <div className="rounded-[12px] bg-highlight border border-highlight-border px-4 py-3 text-xs text-highlight-ink">
+        <div className="rounded-[12px] bg-highlight-soft border border-highlight-border px-4 py-3 text-xs text-highlight-ink">
           {t.catalog.readOnlyNotice}
         </div>
       ) : null}
@@ -1020,7 +1020,7 @@ export function CatalogView({
       </div>
 
       <Card padded={false}>
-        <div className="p-4 sm:p-5 border-b border-line space-y-3">
+        <div className="p-4 sm:p-5 bg-surface-subtle/75 border-b border-line space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
               <Search
@@ -1036,7 +1036,7 @@ export function CatalogView({
                 }}
                 placeholder={t.catalog.searchPlaceholder}
                 aria-label={t.catalog.searchPlaceholder}
-                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line bg-surface-subtle text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line-strong bg-white text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </div>
 
@@ -1048,7 +1048,7 @@ export function CatalogView({
                   setSelectedCategory(e.target.value);
                   setPage(1);
                 }}
-                className="min-h-11 rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-11 rounded-[10px] border border-line-strong bg-white px-3 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <option value="">{t.catalog.filterCategoryAll}</option>
                 {categoryFilterOptions.map((cat) => (
@@ -1066,7 +1066,7 @@ export function CatalogView({
                     setSelectedSupplierId(e.target.value);
                     setPage(1);
                   }}
-                  className="min-h-11 rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="min-h-11 rounded-[10px] border border-line-strong bg-white px-3 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 >
                   <option value="">{t.catalog.filterSupplierAll}</option>
                   {suppliers.map((sup) => (
@@ -1080,7 +1080,7 @@ export function CatalogView({
               <div
                 role="group"
                 aria-label="Filter catalog status"
-                className="inline-flex items-center p-1 rounded-[10px] bg-surface-subtle border border-line"
+                className="inline-flex items-center p-1 rounded-[10px] bg-white border border-line"
               >
                 {(
                   [
@@ -1100,8 +1100,8 @@ export function CatalogView({
                     aria-pressed={filter === tab.id}
                     className={`min-h-9 px-2.5 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       filter === tab.id
-                        ? 'bg-highlight text-brand border border-highlight-border'
-                        : 'text-ink-muted hover:text-ink border border-transparent'
+                        ? 'bg-brand text-highlight font-bold'
+                        : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
                     }`}
                   >
                     {tab.label}
@@ -1113,7 +1113,7 @@ export function CatalogView({
               <div
                 role="group"
                 aria-label={locale === 'es' ? 'Vista del catálogo' : 'Catalog view'}
-                className="inline-flex items-center p-1 rounded-[10px] bg-surface-subtle border border-line"
+                className="inline-flex items-center p-1 rounded-[10px] bg-white border border-line"
               >
                 <button
                   type="button"
@@ -1122,8 +1122,8 @@ export function CatalogView({
                   aria-label={locale === 'es' ? 'Vista en tarjetas' : 'Card grid view'}
                   className={`min-h-9 min-w-9 px-2.5 rounded-[8px] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     viewMode === 'grid'
-                      ? 'bg-brand text-white'
-                      : 'text-ink-muted hover:text-brand'
+                      ? 'bg-brand text-highlight'
+                      : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
                   }`}
                 >
                   <LayoutGrid className="w-4 h-4" aria-hidden="true" />
@@ -1135,8 +1135,8 @@ export function CatalogView({
                   aria-label={locale === 'es' ? 'Vista en tabla' : 'Table list view'}
                   className={`min-h-9 min-w-9 px-2.5 rounded-[8px] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     viewMode === 'list'
-                      ? 'bg-brand text-white'
-                      : 'text-ink-muted hover:text-brand'
+                      ? 'bg-brand text-highlight'
+                      : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
                   }`}
                 >
                   <List className="w-4 h-4" aria-hidden="true" />
@@ -1201,7 +1201,7 @@ export function CatalogView({
                           className="group rounded-[14px] border border-line bg-surface rf-card-shadow hover:rf-card-shadow-hover hover:border-brand/35 overflow-hidden flex flex-col justify-between transition-colors duration-180"
                         >
                           <div>
-                            <div className="relative h-36 bg-surface-subtle border-b border-line/70 flex items-center justify-center overflow-hidden">
+                            <div className="relative h-36 bg-surface-subtle/75 border-b border-line flex items-center justify-center overflow-hidden">
                               {p.imageUrl ? (
                                 <img
                                   src={p.imageUrl}
@@ -1211,7 +1211,7 @@ export function CatalogView({
                                   loading="lazy"
                                 />
                               ) : (
-                                <div className="w-12 h-12 rounded-[12px] bg-highlight text-brand border border-highlight-border flex items-center justify-center">
+                                <div className="w-12 h-12 rounded-[12px] bg-brand-soft text-brand flex items-center justify-center">
                                   <Package className="w-5 h-5" aria-hidden="true" />
                                 </div>
                               )}
@@ -1222,7 +1222,7 @@ export function CatalogView({
                                     ? 'bg-status-danger-bg text-status-danger border-status-danger-border'
                                     : isLow
                                       ? 'bg-status-warn-bg text-status-warn border-status-warn-border'
-                                      : 'bg-highlight text-brand border-highlight-border'
+                                      : 'bg-surface/95 text-ink border-line'
                                 }`}
                               >
                                 {p.stockQuantity} {p.unitOfMeasure}
@@ -1244,7 +1244,7 @@ export function CatalogView({
                             </div>
                           </div>
 
-                          <div className="px-4 py-3 border-t border-line/70 flex items-center justify-between gap-2 bg-surface-subtle/35">
+                          <div className="px-4 py-3 border-t border-line flex items-center justify-between gap-2 bg-surface-subtle/50">
                             <span className="font-heading text-lg font-bold text-brand rf-tabular">
                               {formatEurCents(p.unitPriceCents, locale)}
                             </span>

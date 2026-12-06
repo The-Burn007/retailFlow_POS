@@ -65,15 +65,15 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="overflow-x-auto -mx-1 px-1">
+    <div className="overflow-x-auto rounded-[12px] border border-line">
       <table className="w-full text-left border-collapse">
         {caption ? <caption className="sr-only">{caption}</caption> : null}
         <thead>
-          <tr className="border-b border-line/80 text-xs font-semibold text-ink-muted">
+          <tr className="bg-surface-subtle border-b border-line text-xs font-semibold text-ink-muted">
             {columns.map((col, idx) => {
               const isFirst = idx === 0;
               const isLast = idx === columns.length - 1;
-              const pad = isFirst ? 'pr-4' : isLast ? 'pl-4' : 'px-4';
+              const pad = isFirst ? 'pl-4 pr-3' : isLast ? 'pl-3 pr-4' : 'px-3';
               const alignClass = col.align === 'right' ? 'text-right' : 'text-left';
               const isSorted = sortKey === col.key;
 
@@ -96,7 +96,7 @@ export function DataTable<T>({
                     <button
                       type="button"
                       onClick={() => toggleSort(col.key)}
-                      className={`inline-flex items-center gap-1 min-h-10 rounded-[8px] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                      className={`inline-flex items-center gap-1 min-h-10 rounded-[8px] hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                         col.align === 'right' ? 'flex-row-reverse' : ''
                       }`}
                     >
@@ -108,7 +108,7 @@ export function DataTable<T>({
                           <ArrowDown className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
                         )
                       ) : (
-                        <ArrowUpDown className="w-3.5 h-3.5 opacity-45" aria-hidden="true" />
+                        <ArrowUpDown className="w-3.5 h-3.5 opacity-50" aria-hidden="true" />
                       )}
                     </button>
                   ) : (
@@ -119,7 +119,7 @@ export function DataTable<T>({
             })}
           </tr>
         </thead>
-        <tbody className="divide-y divide-line/60 text-sm">
+        <tbody className="divide-y divide-line/80 bg-surface text-sm">
           {sortedRows.map((row) => (
             <tr
               key={rowKey(row)}
@@ -128,7 +128,7 @@ export function DataTable<T>({
               {columns.map((col, idx) => {
                 const isFirst = idx === 0;
                 const isLast = idx === columns.length - 1;
-                const pad = isFirst ? 'pr-4' : isLast ? 'pl-4' : 'px-4';
+                const pad = isFirst ? 'pl-4 pr-3' : isLast ? 'pl-3 pr-4' : 'px-3';
                 const alignClass = col.align === 'right' ? 'text-right' : 'text-left';
                 return (
                   <td key={col.key} className={`py-3.5 ${pad} ${alignClass}`}>

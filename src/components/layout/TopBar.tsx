@@ -81,22 +81,22 @@ export function TopBar({
       .join('') || 'RF';
 
   return (
-    <header className="h-[68px] bg-canvas/90 backdrop-blur-md border-b border-line/85 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-20">
+    <header className="h-[68px] bg-surface/95 backdrop-blur-sm text-ink border-b border-line px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-20">
       {/* Left: Mobile Drawer Toggle + Contextual Breadcrumb */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label={t.nav.openMenu}
-          className="md:hidden min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-ink hover:text-brand hover:bg-highlight/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="md:hidden min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-ink-muted hover:text-brand hover:bg-surface-subtle transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         >
           <Menu className="w-5 h-5" />
         </button>
 
         {activeSection === 'dashboard' ? (
           <div className="flex items-center gap-2 min-w-0 text-[13px]">
-            <span className="font-semibold text-ink truncate">{shopName}</span>
-            <span className="text-ink-muted/50 hidden sm:inline" aria-hidden="true">
+            <span className="font-bold text-brand truncate">{shopName}</span>
+            <span className="text-line-strong hidden sm:inline" aria-hidden="true">
               ·
             </span>
             <span className="text-ink-muted hidden sm:inline rf-tabular">
@@ -107,10 +107,10 @@ export function TopBar({
           <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 min-w-0 text-[13px]">
             <span className="text-ink-muted truncate hidden sm:inline">{shopName}</span>
             <ChevronRight
-              className="w-3.5 h-3.5 text-ink-muted/60 shrink-0 hidden sm:inline"
+              className="w-3.5 h-3.5 text-line-strong shrink-0 hidden sm:inline"
               aria-hidden="true"
             />
-            <span className="font-semibold text-brand truncate">
+            <span className="font-bold text-brand truncate">
               {sectionLabels[activeSection]}
             </span>
           </nav>
@@ -123,7 +123,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onOpenOfflineSettings}
-            className="hidden xl:flex items-center gap-1.5 text-xs font-semibold text-brand bg-highlight border border-highlight-border px-3 min-h-10 rounded-[10px] whitespace-nowrap hover:bg-highlight-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="hidden xl:flex items-center gap-1.5 text-xs font-semibold text-brand bg-highlight-soft border border-highlight-border px-3 min-h-10 rounded-[10px] whitespace-nowrap hover:bg-highlight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           >
             {!isOnline ? (
               <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
@@ -146,7 +146,7 @@ export function TopBar({
         <div
           role="group"
           aria-label="Language"
-          className="inline-flex items-center p-0.5 rounded-[10px] bg-surface border border-line rf-card-shadow"
+          className="inline-flex items-center p-0.5 rounded-[10px] bg-surface-subtle border border-line"
         >
           {(['es', 'en'] as const).map((code) => {
             const isSelected = locale === code;
@@ -157,14 +157,14 @@ export function TopBar({
                 onClick={() => setLocale(code)}
                 aria-pressed={isSelected}
                 className={`relative min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                  isSelected ? 'text-brand font-bold' : 'text-ink-muted hover:text-ink'
+                  isSelected ? 'text-highlight font-bold' : 'text-ink-muted hover:text-ink'
                 }`}
               >
                 {isSelected ? (
                   <motion.span
                     layoutId="rf-topbar-locale-pill"
                     transition={{ type: 'spring', stiffness: 520, damping: 38 }}
-                    className="absolute inset-0 rounded-[8px] bg-highlight border border-highlight-border/80"
+                    className="absolute inset-0 rounded-[8px] bg-brand shadow-[0_1px_4px_rgba(69,32,25,0.22)]"
                     aria-hidden="true"
                   />
                 ) : null}
@@ -180,7 +180,7 @@ export function TopBar({
             <div className="hidden lg:flex items-center gap-2.5 pl-1">
               <div
                 aria-hidden="true"
-                className="w-9 h-9 rounded-[10px] bg-highlight text-brand border border-highlight-border flex items-center justify-center text-xs font-bold shrink-0"
+                className="w-9 h-9 rounded-[10px] bg-brand text-highlight flex items-center justify-center text-xs font-bold shrink-0"
               >
                 {staffInitials}
               </div>
@@ -219,7 +219,7 @@ export function TopBar({
           </Button>
         )}
 
-        {/* Primary Contextual Action — Clay Brown */}
+        {/* Primary Contextual Action — Solid Clay Brown */}
         {activeSection === 'products' && canQuickAddProduct ? (
           <Button
             variant="primary"

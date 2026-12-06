@@ -173,19 +173,19 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
 
   return (
     <div className="min-h-screen bg-canvas flex flex-col lg:flex-row">
-      {/* Left Brand Panel (Official Clay Brown & Soft Butter Retail Identity) */}
-      <div className="bg-surface text-ink border-b lg:border-b-0 lg:border-r border-line lg:w-[440px] xl:w-[480px] p-6 sm:p-10 flex flex-col justify-between shrink-0 relative overflow-hidden">
+      {/* Left Brand Panel — Dominant Clay Brown (#6B352A) with Soft Butter (#FFF1A6) */}
+      <div className="bg-brand text-highlight border-b lg:border-b-0 lg:border-r border-brand-deep lg:w-[440px] xl:w-[480px] p-6 sm:p-10 flex flex-col justify-between shrink-0 relative overflow-hidden">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -right-16 -bottom-16 w-64 h-64 rounded-full bg-highlight/55 blur-3xl"
+          className="pointer-events-none absolute -right-16 -bottom-16 w-72 h-72 rounded-full bg-highlight/15 blur-3xl"
         />
 
         <div className="relative flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-[10px] bg-brand flex items-center justify-center text-highlight rf-brand-shadow">
+            <div className="w-10 h-10 rounded-[10px] bg-highlight flex items-center justify-center text-brand shadow-[0_3px_12px_rgba(35,16,12,0.28)]">
               <Store className="w-5 h-5" aria-hidden="true" />
             </div>
-            <span className="font-heading text-lg font-bold tracking-tight text-ink">
+            <span className="font-heading text-lg font-bold tracking-tight text-highlight">
               {t.brand}
             </span>
           </div>
@@ -193,16 +193,16 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
           <div
             role="group"
             aria-label="Language"
-            className="inline-flex items-center p-0.5 rounded-[10px] bg-surface-subtle border border-line"
+            className="inline-flex items-center p-0.5 rounded-[10px] bg-brand-hover border border-highlight/20"
           >
             <button
               type="button"
               onClick={() => setLocale('es')}
               aria-pressed={locale === 'es'}
-              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight ${
                 locale === 'es'
-                  ? 'bg-highlight text-brand border border-highlight-border font-bold'
-                  : 'text-ink-muted hover:text-ink border border-transparent'
+                  ? 'bg-highlight text-brand font-bold'
+                  : 'text-highlight/80 hover:text-highlight'
               }`}
             >
               ES
@@ -211,10 +211,10 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
               type="button"
               onClick={() => setLocale('en')}
               aria-pressed={locale === 'en'}
-              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              className={`min-h-10 min-w-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-highlight ${
                 locale === 'en'
-                  ? 'bg-highlight text-brand border border-highlight-border font-bold'
-                  : 'text-ink-muted hover:text-ink border border-transparent'
+                  ? 'bg-highlight text-brand font-bold'
+                  : 'text-highlight/80 hover:text-highlight'
               }`}
             >
               EN
@@ -223,25 +223,27 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
         </div>
 
         <div className="relative my-10 lg:my-0 space-y-4">
-          <h1 className="font-heading text-2xl sm:text-[30px] font-bold text-ink tracking-tight leading-tight">
+          <h1 className="font-heading text-2xl sm:text-[32px] font-bold text-highlight tracking-tight leading-tight">
             {requiresOwnerSetup ? t.login.ownerSetupTitle : t.login.title}
           </h1>
-          <p className="text-sm sm:text-[15px] text-ink-muted leading-relaxed">
+          <p className="text-sm sm:text-[15px] text-highlight/85 leading-relaxed">
             {requiresOwnerSetup ? t.login.ownerSetupSubtitle : t.login.subtitle}
           </p>
         </div>
 
-        <div className="relative rounded-[12px] bg-highlight-soft border border-highlight-border p-4 text-xs text-highlight-ink">
+        <div className="relative rounded-[12px] bg-brand-hover border border-highlight/25 p-4 text-xs text-highlight">
           <div className="flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-brand shrink-0 mt-0.5" aria-hidden="true" />
-            <p className="leading-relaxed font-medium">{t.login.securityNote}</p>
+            <ShieldCheck className="w-4 h-4 text-highlight shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="leading-relaxed font-medium text-highlight/90">{t.login.securityNote}</p>
           </div>
         </div>
       </div>
 
-      {/* Right Authentication Workspace */}
-      <main className="flex-1 flex items-center justify-center p-6 sm:p-10">
-        <div className="w-full max-w-md bg-surface border border-line rounded-[14px] rf-card-shadow p-6 sm:p-8 space-y-5">
+      {/* Right Authentication Workspace over Warm Ivory Canvas */}
+      <main className="flex-1 flex items-center justify-center p-6 sm:p-10 bg-canvas">
+        <div className="w-full max-w-md bg-surface border border-line rounded-[14px] rf-card-shadow overflow-hidden">
+          <div className="h-1 bg-brand w-full" aria-hidden="true" />
+          <div className="p-6 sm:p-8 space-y-5">
           {sessionBannerMessage ? (
             <ToastNotice
               tone="error"
@@ -358,8 +360,8 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
                   }}
                   className={`min-h-11 px-3 rounded-[8px] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     activeTab === 'signin'
-                      ? 'bg-surface text-ink border border-line'
-                      : 'text-ink-muted hover:text-ink border border-transparent'
+                      ? 'bg-brand text-highlight font-bold shadow-sm'
+                      : 'text-ink-muted hover:text-brand border border-transparent'
                   }`}
                 >
                   <LogIn className="w-4 h-4" aria-hidden="true" />
@@ -375,8 +377,8 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
                   }}
                   className={`min-h-11 px-3 rounded-[8px] text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     activeTab === 'reset'
-                      ? 'bg-surface text-ink border border-line'
-                      : 'text-ink-muted hover:text-ink border border-transparent'
+                      ? 'bg-brand text-highlight font-bold shadow-sm'
+                      : 'text-ink-muted hover:text-brand border border-transparent'
                   }`}
                 >
                   <KeyRound className="w-4 h-4" aria-hidden="true" />
@@ -535,9 +537,10 @@ export function LoginView({ onContinuePreview, canReturnToWorkspace }: LoginView
               {canReturnToWorkspace ? t.login.backToWorkspace : t.login.continuePreview}
             </Button>
 
-            <div className="rounded-[10px] bg-surface-subtle border border-ink/[0.06] px-4 py-3 text-xs text-ink-muted leading-relaxed">
+            <div className="rounded-[10px] bg-highlight-soft border border-highlight-border px-4 py-3 text-xs text-highlight-ink font-medium leading-relaxed">
               {t.common.noTaxNote}
             </div>
+          </div>
           </div>
         </div>
       </main>

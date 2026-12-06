@@ -245,7 +245,7 @@ export function ModuleOverviewView({ kind }: ModuleOverviewViewProps) {
 
       <Card padded={false}>
         {current.searchLabel ? (
-          <div className="p-4 sm:p-5 border-b border-line">
+          <div className="p-4 sm:p-5 bg-surface-subtle/75 border-b border-line">
             <div className="relative max-w-md">
               <Search
                 className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -257,7 +257,7 @@ export function ModuleOverviewView({ kind }: ModuleOverviewViewProps) {
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={current.searchLabel}
                 aria-label={current.searchLabel}
-                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line bg-surface-subtle text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line bg-surface text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </div>
           </div>

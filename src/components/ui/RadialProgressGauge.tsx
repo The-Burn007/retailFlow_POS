@@ -70,7 +70,7 @@ export function RadialProgressGauge({
             x={cx}
             y={cy - 16}
             textAnchor="middle"
-            fill="#231917"
+            fill="#2C1A16"
             fontSize="26"
             fontWeight="700"
             className="rf-tabular font-heading"
@@ -81,19 +81,19 @@ export function RadialProgressGauge({
             x={cx}
             y={cy + 2}
             textAnchor="middle"
-            fill="#6A5B56"
+            fill="#6D564E"
             fontSize="11"
-            fontWeight="500"
+            fontWeight="600"
           >
             {primaryLabel}
           </text>
         </svg>
       </div>
 
-      {/* Crisp split legend */}
+      {/* Balanced split legend */}
       <div className="grid grid-cols-2 gap-3 pt-1">
-        <div className="rounded-[10px] bg-brand-soft/65 border border-brand-border/70 px-3 py-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-brand">
+        <div className="rounded-[10px] bg-surface-subtle/80 border border-line px-3 py-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-muted">
             <span className="w-2.5 h-2.5 rounded-[3px] bg-brand shrink-0" aria-hidden="true" />
             <span className="truncate">{primaryLabel}</span>
           </div>
@@ -102,7 +102,7 @@ export function RadialProgressGauge({
         </div>
 
         <div className="rounded-[10px] bg-highlight-soft border border-highlight-border px-3 py-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-highlight-ink">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-brand">
             <span
               className="w-2.5 h-2.5 rounded-[3px] bg-highlight border border-highlight-strong shrink-0"
               aria-hidden="true"

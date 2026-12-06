@@ -318,7 +318,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+          <h1 className="text-2xl sm:text-[26px] font-bold text-brand tracking-tight leading-tight">
             {t.sales.title}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.sales.subtitle}</p>
@@ -375,7 +375,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
       </div>
 
       <Card padded={false}>
-        <div className="p-4 sm:p-5 border-b border-line space-y-3">
+        <div className="p-4 sm:p-5 bg-surface-subtle/75 border-b border-line space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
               <Search
@@ -388,7 +388,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t.sales.searchPlaceholder}
                 aria-label={t.sales.searchPlaceholder}
-                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line bg-surface-subtle text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line-strong bg-white text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </div>
 
@@ -396,7 +396,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
               <div
                 role="group"
                 aria-label="Filter payment method"
-                className="inline-flex items-center p-1 rounded-[10px] bg-surface-subtle border border-line"
+                className="inline-flex items-center p-1 rounded-[10px] bg-white border border-line"
               >
                 {(
                   [
@@ -413,8 +413,8 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                     aria-pressed={paymentFilter === tab.id}
                     className={`min-h-10 px-3 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       paymentFilter === tab.id
-                        ? 'bg-surface text-ink border border-line rf-card-shadow'
-                        : 'text-ink-muted hover:text-ink border border-transparent'
+                        ? 'bg-brand text-highlight font-bold'
+                        : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
                     }`}
                   >
                     {tab.label}
@@ -431,7 +431,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                 type="date"
                 value={dateFrom}
                 onChange={(e) => setDateFrom(e.target.value)}
-                className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-3 py-1.5 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-10 rounded-[10px] border border-line-strong bg-white px-3 py-1.5 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </label>
 
@@ -441,7 +441,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                 type="date"
                 value={dateTo}
                 onChange={(e) => setDateTo(e.target.value)}
-                className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-3 py-1.5 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-10 rounded-[10px] border border-line-strong bg-white px-3 py-1.5 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </label>
 
@@ -452,7 +452,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                   aria-label={t.sales.colCashier}
                   value={cashierFilter}
                   onChange={(e) => setCashierFilter(e.target.value)}
-                  className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-3 py-1.5 text-xs font-semibold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="min-h-10 rounded-[10px] border border-line-strong bg-white px-3 py-1.5 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 >
                   <option value="">{t.sales.cashierFilterAll}</option>
                   {staffList.map((member) => (
@@ -470,7 +470,7 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
                 aria-label={t.sales.colStatus}
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-3 py-1.5 text-xs font-semibold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-10 rounded-[10px] border border-line-strong bg-white px-3 py-1.5 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <option value="all">{t.sales.statusFilterAll}</option>
                 <option value="completed">{t.sales.statusFilterCompleted}</option>
@@ -600,21 +600,21 @@ export function SalesView({ shop, staffList = [], onRefreshWorkspace }: SalesVie
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-[10px] border border-line bg-surface-subtle/50 p-4 text-xs">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
                 <p className="text-ink-muted">{t.sales.detailsGrossLabel}</p>
                 <p className="text-lg font-bold rf-tabular text-ink mt-0.5">
                   {formatEurCents(detailSale.totalCents, locale)}
                 </p>
               </div>
-              <div>
+              <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
                 <p className="text-ink-muted">{t.sales.detailsRefundedLabel}</p>
                 <p className="text-lg font-bold rf-tabular text-status-danger mt-0.5">
                   {formatEurCents(detailSale.refundedCents ?? 0, locale)}
                 </p>
               </div>
-              <div>
-                <p className="text-ink-muted">{t.sales.detailsNetLabel}</p>
+              <div className="rounded-[10px] border border-highlight-border bg-highlight-soft p-3.5">
+                <p className="text-brand font-semibold">{t.sales.detailsNetLabel}</p>
                 <p className="text-lg font-bold rf-tabular text-brand mt-0.5">
                   {formatEurCents(
                     detailSale.netTotalCents ??

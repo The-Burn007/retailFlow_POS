@@ -204,7 +204,10 @@ export function DashboardView({
       label: t.dashboard.openPos,
       hint: locale === 'es' ? 'Cobro rápido' : 'Fast checkout',
       icon: ScanBarcode,
-      iconStyle: 'bg-brand text-highlight rf-brand-shadow',
+      cardStyle: 'bg-highlight border-highlight-border text-brand hover:bg-highlight-hover',
+      iconStyle: 'bg-brand text-highlight shadow-[0_2px_8px_rgba(69,32,25,0.2)]',
+      titleStyle: 'text-brand',
+      hintStyle: 'text-brand/75',
       onClick: () => onNavigate('pos'),
     },
     {
@@ -212,7 +215,10 @@ export function DashboardView({
       label: t.catalog.addProduct,
       hint: locale === 'es' ? 'Nuevo artículo' : 'New SKU',
       icon: Plus,
-      iconStyle: 'bg-highlight text-brand border border-highlight-border',
+      cardStyle: 'bg-surface border-line hover:bg-highlight-soft/60 hover:border-highlight-border',
+      iconStyle: 'bg-brand-soft text-brand',
+      titleStyle: 'text-ink group-hover:text-brand',
+      hintStyle: 'text-ink-muted',
       onClick: onOpenNewProduct,
     },
     {
@@ -220,7 +226,10 @@ export function DashboardView({
       label: t.nav.cash,
       hint: locale === 'es' ? 'Arqueo y turno' : 'Drawer & shift',
       icon: Wallet,
-      iconStyle: 'bg-brand-soft text-brand border border-brand-border/70',
+      cardStyle: 'bg-surface border-line hover:bg-highlight-soft/60 hover:border-highlight-border',
+      iconStyle: 'bg-brand-soft text-brand',
+      titleStyle: 'text-ink group-hover:text-brand',
+      hintStyle: 'text-ink-muted',
       onClick: () => onNavigate('cash'),
     },
     {
@@ -228,7 +237,10 @@ export function DashboardView({
       label: t.nav.sales,
       hint: locale === 'es' ? 'Tickets y abonos' : 'Tickets & refunds',
       icon: Receipt,
-      iconStyle: 'bg-highlight text-brand border border-highlight-border',
+      cardStyle: 'bg-surface border-line hover:bg-highlight-soft/60 hover:border-highlight-border',
+      iconStyle: 'bg-brand-soft text-brand',
+      titleStyle: 'text-ink group-hover:text-brand',
+      hintStyle: 'text-ink-muted',
       onClick: () => onNavigate('sales'),
     },
     {
@@ -236,31 +248,30 @@ export function DashboardView({
       label: t.nav.reports,
       hint: locale === 'es' ? 'Ventas y stock' : 'Sales & stock',
       icon: BarChart3,
-      iconStyle: 'bg-brand-soft text-brand border border-brand-border/70',
+      cardStyle: 'bg-surface border-line hover:bg-highlight-soft/60 hover:border-highlight-border',
+      iconStyle: 'bg-brand-soft text-brand',
+      titleStyle: 'text-ink group-hover:text-brand',
+      hintStyle: 'text-ink-muted',
       onClick: () => onNavigate('reports'),
     },
   ];
 
   return (
     <div className="space-y-7">
-      {/* Personalized Greeting Hero Band with Soft Butter brand wash */}
+      {/* Airy Editorial Greeting Band on Warm Ivory Canvas */}
       <PanelReveal>
-        <div className="rounded-[14px] bg-surface border border-line/90 rf-card-shadow px-5 py-5 sm:px-6 sm:py-6 flex flex-wrap items-center justify-between gap-4 relative overflow-hidden">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full bg-highlight/55 blur-2xl"
-          />
-          <div className="relative min-w-0 space-y-1">
-            <p className="text-[13px] font-medium text-brand/85">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <p className="text-[13px] font-medium text-ink-muted">
               {greeting} · {todayLabel}
             </p>
             <h1 className="font-heading text-[26px] sm:text-[32px] font-bold text-ink tracking-tight leading-tight">
               {recipientName}
             </h1>
           </div>
-          <div className="relative flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <Button
-              variant="highlight"
+              variant="secondary"
               size="md"
               onClick={onOpenNewProduct}
               icon={<Plus className="w-4 h-4" />}
@@ -368,7 +379,7 @@ export function DashboardView({
         className="space-y-3.5"
       >
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[17px] font-semibold text-ink tracking-tight">
+          <h2 className="text-[17px] font-bold text-ink tracking-tight">
             {locale === 'es' ? 'Accesos rápidos' : 'Quick actions'}
           </h2>
         </div>
@@ -386,7 +397,7 @@ export function DashboardView({
                   whileHover={{ y: -2 }}
                   whileTap={{ scale: 0.985 }}
                   transition={{ duration: 0.16, ease: RF_EASE }}
-                  className="group w-full bg-surface border border-line/90 hover:border-brand/35 rounded-[14px] rf-card-shadow hover:rf-card-shadow-hover transition-colors duration-150 px-4 py-5 flex flex-col items-center justify-center text-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className={`group w-full border rounded-[14px] rf-card-shadow hover:rf-card-shadow-hover transition-colors duration-150 px-4 py-5 flex flex-col items-center justify-center text-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${item.cardStyle}`}
                 >
                   <span
                     aria-hidden="true"
@@ -395,10 +406,12 @@ export function DashboardView({
                     <Icon className="w-5 h-5" />
                   </span>
                   <span className="space-y-0.5">
-                    <span className="block text-sm font-semibold text-ink group-hover:text-brand transition-colors leading-snug">
+                    <span
+                      className={`block text-sm font-bold transition-colors leading-snug ${item.titleStyle}`}
+                    >
                       {item.label}
                     </span>
-                    <span className="block text-xs text-ink-muted leading-snug">
+                    <span className={`block text-xs leading-snug ${item.hintStyle}`}>
                       {item.hint}
                     </span>
                   </span>
@@ -512,7 +525,7 @@ export function DashboardView({
           <div className="lg:col-span-5 flex flex-col min-w-0">
             <Card title={t.dashboard.topProductsTitle} className="flex-1">
               {effectiveSummary && effectiveSummary.topProducts.length > 0 ? (
-                <ul className="divide-y divide-line/70">
+                <ul className="divide-y divide-line">
                   {effectiveSummary.topProducts.map((item, idx) => (
                     <li
                       key={item.productId}
@@ -522,8 +535,8 @@ export function DashboardView({
                         <span
                           className={`w-7 h-7 rounded-[8px] flex items-center justify-center text-xs font-bold rf-tabular shrink-0 ${
                             idx === 0
-                              ? 'bg-highlight text-brand border border-highlight-border'
-                              : 'bg-surface-subtle text-ink-muted'
+                              ? 'bg-brand text-highlight'
+                              : 'bg-surface-subtle text-ink-muted border border-line'
                           }`}
                         >
                           {idx + 1}
@@ -536,7 +549,7 @@ export function DashboardView({
                           </p>
                         </div>
                       </div>
-                      <span className="text-sm font-bold rf-tabular text-brand shrink-0">
+                      <span className="text-sm font-bold rf-tabular text-ink shrink-0">
                         {formatEurCents(item.revenueCents, locale)}
                       </span>
                     </li>
@@ -568,24 +581,24 @@ export function DashboardView({
               className="flex-1"
             >
               {effectiveSummary?.recentSales && effectiveSummary.recentSales.length > 0 ? (
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto rounded-[12px] border border-line">
                   <table className="w-full text-left border-collapse text-[13px]">
                     <thead>
-                      <tr className="border-b border-line/80 text-xs text-ink-muted">
-                        <th className="py-2.5 pr-3 font-semibold">{t.sales.colTicket}</th>
+                      <tr className="bg-surface-subtle border-b border-line text-xs text-ink-muted">
+                        <th className="py-2.5 pl-3.5 pr-3 font-semibold">{t.sales.colTicket}</th>
                         <th className="py-2.5 pr-3 font-semibold">{t.sales.colCashier}</th>
                         <th className="py-2.5 pr-3 font-semibold">{t.sales.colMethod}</th>
                         <th className="py-2.5 pr-3 font-semibold text-right">{t.sales.colTotal}</th>
-                        <th className="py-2.5 font-semibold text-right">{t.sales.colDate}</th>
+                        <th className="py-2.5 pr-3.5 font-semibold text-right">{t.sales.colDate}</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-line/65">
+                    <tbody className="divide-y divide-line/80 bg-surface">
                       {effectiveSummary.recentSales.slice(0, 6).map((sale) => (
                         <tr
                           key={sale.id}
                           className="hover:bg-highlight-soft/60 transition-colors duration-150"
                         >
-                          <td className="py-3.5 pr-3 font-mono text-xs font-semibold text-brand whitespace-nowrap">
+                          <td className="py-3.5 pl-3.5 pr-3 font-mono text-xs font-semibold text-brand whitespace-nowrap">
                             {sale.saleNumber}
                           </td>
                           <td className="py-3.5 pr-3 font-medium text-ink whitespace-nowrap">
@@ -599,7 +612,7 @@ export function DashboardView({
                                 : t.sales.methodCash}
                           </td>
                           <td className="py-3.5 pr-3 text-right rf-tabular whitespace-nowrap">
-                            <span className="font-semibold text-ink">
+                            <span className="font-bold text-ink">
                               {formatEurCents(
                                 Math.max(0, sale.totalCents - sale.refundedCents),
                                 locale
@@ -611,7 +624,7 @@ export function DashboardView({
                               </span>
                             ) : null}
                           </td>
-                          <td className="py-3.5 text-right text-xs rf-tabular text-ink-muted whitespace-nowrap">
+                          <td className="py-3.5 pr-3.5 text-right text-xs rf-tabular text-ink-muted whitespace-nowrap">
                             {formatDateTime(sale.occurredAt, locale)}
                           </td>
                         </tr>

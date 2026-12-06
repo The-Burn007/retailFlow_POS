@@ -84,7 +84,7 @@ export function Modal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: RF_EASE }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/45 backdrop-blur-[4px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-brand-deep/60 backdrop-blur-[4px]"
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -101,17 +101,17 @@ export function Modal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.22, ease: RF_EASE }}
-            className={`w-full ${sizeClasses[size]} rounded-[14px] bg-surface border border-line rf-popover-shadow max-h-[90vh] flex flex-col focus:outline-none`}
+            className={`w-full ${sizeClasses[size]} rounded-[14px] bg-surface border border-line-strong rf-popover-shadow max-h-[90vh] flex flex-col overflow-hidden focus:outline-none`}
           >
-            <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-line/80">
-              <h2 id={titleId} className="text-lg font-semibold text-ink tracking-tight">
+            <div className="flex items-center justify-between gap-4 px-6 py-4 bg-surface border-b border-line">
+              <h2 id={titleId} className="text-lg font-bold text-ink tracking-tight">
                 {title}
               </h2>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label={closeLabel}
-                className="min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-ink-muted hover:text-brand hover:bg-brand-soft/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-ink-muted hover:text-brand hover:bg-surface-subtle transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <X className="w-4 h-4" />
               </button>

@@ -587,7 +587,7 @@ export function InventoryView({
     <div className="space-y-6 max-w-full overflow-x-hidden">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
+          <h1 className="text-2xl sm:text-[26px] font-bold text-brand tracking-tight leading-tight">
             {t.inventory.title}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.inventory.subtitle}</p>
@@ -641,7 +641,7 @@ export function InventoryView({
           value={String(computedValuation.totalSkus)}
           meta={`${computedValuation.totalUnitsOnHand} ${t.common.unitsShort}`}
           icon={<Boxes className="w-5 h-5" />}
-          tone="neutral"
+          tone="accent"
         />
         <KpiCard
           label={t.inventory.kpiLowStock}
@@ -699,8 +699,8 @@ export function InventoryView({
               onClick={() => setActiveTab(tab.id)}
               className={`min-h-11 px-4 rounded-[10px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                 selected
-                  ? 'bg-brand text-white'
-                  : 'text-ink-muted hover:text-ink hover:bg-surface-subtle'
+                  ? 'bg-brand text-highlight font-bold rf-brand-shadow'
+                  : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
               }`}
             >
               <Icon className="w-4 h-4" aria-hidden="true" />
@@ -713,7 +713,7 @@ export function InventoryView({
       {/* Tab 1: Stock & Alerts */}
       {activeTab === 'stock' && (
         <Card padded={false}>
-          <div className="p-4 sm:p-5 border-b border-line flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="p-4 sm:p-5 bg-surface-subtle/75 border-b border-line flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
               <Search
                 className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -728,14 +728,14 @@ export function InventoryView({
                 }}
                 placeholder={t.inventory.searchPlaceholder}
                 aria-label={t.inventory.searchPlaceholder}
-                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line bg-surface-subtle text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="w-full min-h-11 pl-10 pr-3.5 py-2 rounded-[10px] border border-line-strong bg-white text-sm text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </div>
 
             <div
               role="group"
               aria-label="Filter stock status"
-              className="inline-flex flex-wrap items-center p-1 rounded-[10px] bg-surface-subtle border border-line self-start lg:self-auto"
+              className="inline-flex flex-wrap items-center p-1 rounded-[10px] bg-white border border-line self-start lg:self-auto"
             >
               {(
                 [
@@ -755,8 +755,8 @@ export function InventoryView({
                   aria-pressed={filter === tab.id}
                   className={`min-h-9 px-3 text-xs font-semibold rounded-[8px] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     filter === tab.id
-                      ? 'bg-surface text-ink border border-line'
-                      : 'text-ink-muted hover:text-ink border border-transparent'
+                      ? 'bg-brand text-highlight font-bold'
+                      : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
                   }`}
                 >
                   {tab.label}
@@ -803,8 +803,8 @@ export function InventoryView({
       {/* Tab 2: Stock Movement Audit Trail */}
       {activeTab === 'movements' && (
         <Card padded={false}>
-          <div className="p-4 sm:p-5 border-b border-line flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-ink">{t.inventory.tabMovements}</h2>
+          <div className="p-4 sm:p-5 bg-surface-subtle/75 border-b border-line flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-[16px] font-bold text-ink">{t.inventory.tabMovements}</h2>
             <select
               aria-label={t.inventory.movementTypeLabel}
               value={movementTypeFilter}
@@ -812,7 +812,7 @@ export function InventoryView({
                 setMovementTypeFilter(e.target.value);
                 setMovementsPage(1);
               }}
-              className="min-h-11 rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-11 rounded-[10px] border border-line-strong bg-white px-3 text-xs font-semibold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <option value="">{t.inventory.movementFilterAll}</option>
               <option value="addition">{t.inventory.movementTypeAddition}</option>
@@ -857,8 +857,8 @@ export function InventoryView({
       {/* Tab 3: Physical Stock Counts */}
       {activeTab === 'counts' && (
         <Card padded={false}>
-          <div className="p-4 sm:p-5 border-b border-line flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-ink">{t.inventory.tabCounts}</h2>
+          <div className="p-4 sm:p-5 bg-surface-subtle/75 border-b border-line flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-[16px] font-bold text-ink">{t.inventory.tabCounts}</h2>
             <Button
               variant="primary"
               size="sm"

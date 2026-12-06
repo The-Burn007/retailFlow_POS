@@ -10,10 +10,10 @@ import { Modal } from '../../components/ui/Modal.tsx';
 const swatches = [
   { key: 'brand', es: 'Marrón arcilla', en: 'Clay Brown', hex: designTokens.colors.brand },
   { key: 'highlight', es: 'Mantequilla suave', en: 'Soft Butter', hex: designTokens.colors.highlight },
-  { key: 'canvas', es: 'Fondo marfil', en: 'Ivory canvas', hex: designTokens.colors.canvas },
-  { key: 'surface', es: 'Tarjetas', en: 'Cards', hex: designTokens.colors.surface },
-  { key: 'line', es: 'Bordes', en: 'Borders', hex: designTokens.colors.border },
-  { key: 'ink', es: 'Texto principal', en: 'Primary text', hex: designTokens.colors.ink },
+  { key: 'canvas', es: 'Fondo marfil cálido', en: 'Warm Ivory Canvas', hex: designTokens.colors.canvas },
+  { key: 'surface', es: 'Superficie tarjeta', en: 'Card Surface', hex: designTokens.colors.surface },
+  { key: 'line', es: 'Borde cálido', en: 'Warm Hairline', hex: designTokens.colors.border },
+  { key: 'ink', es: 'Texto principal', en: 'Primary Ink', hex: designTokens.colors.ink },
 ];
 
 export function DesignSystemView() {
@@ -51,7 +51,7 @@ export function DesignSystemView() {
               <p className="text-xs text-ink-muted">
                 {locale === 'es' ? 'Títulos principales' : 'Headings'}
               </p>
-              <p className="font-heading text-2xl font-bold text-ink tracking-tight mt-0.5">
+              <p className="font-heading text-2xl font-bold text-brand tracking-tight mt-0.5">
                 {locale === 'es'
                   ? 'RetailFlow POS — Gestión de tienda'
                   : 'RetailFlow POS — Shop Operations'}
