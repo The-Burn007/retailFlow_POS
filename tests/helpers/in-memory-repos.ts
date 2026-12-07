@@ -15,6 +15,7 @@ import {
   extractSaleTaxSnapshot,
   resolveProductTaxClassification,
   TaxCalculationError,
+  validateOfflineSaleTaxSnapshot,
 } from '../../src/shared/tax-engine.ts';
 import {
   INITIAL_SPANISH_CATEGORIES,
@@ -2256,18 +2257,25 @@ export function createInMemoryRepos(): {
         const saleNumber = `RF-${year}-${String(saleId).padStart(6, '0')}`;
         const now = nowIso();
 
-        const preservedOfflineTaxSnapshot =
-          input.taxSnapshot &&
-          typeof input.taxSnapshot === 'object' &&
-          !Array.isArray(input.taxSnapshot)
-            ? structuredClone(input.taxSnapshot)
-            : null;
-        const offlineTaxLines = Array.isArray(
-          (preservedOfflineTaxSnapshot as unknown as { lines?: unknown } | null)?.lines
-        )
-          ? (preservedOfflineTaxSnapshot as unknown as { lines: Array<Record<string, unknown>> })
-              .lines
+        let validatedOfflineTaxSnapshot: SaleTaxSnapshot | null = null;
+        if (input.taxSnapshot !== undefined && input.taxSnapshot !== null) {
+          try {
+            validatedOfflineTaxSnapshot = validateOfflineSaleTaxSnapshot({
+              snapshot: input.taxSnapshot,
+              expectedTotalCents: totals.totalCents,
+              expectedLineCount: input.items.length,
+            });
+          } catch (err) {
+            if (err instanceof TaxCalculationError) {
+              throw new DomainConflictError(err.message, err.code, 400);
+            }
+            throw err;
+          }
+        }
+        const preservedOfflineTaxSnapshot = validatedOfflineTaxSnapshot
+          ? structuredClone(validatedOfflineTaxSnapshot)
           : null;
+        const offlineTaxLines = preservedOfflineTaxSnapshot?.lines ?? null;
 
         const items: SaleItemRecord[] = input.items.map((line, idx) => {
           const prod = productsList.find((p) => p.id === line.productId)!;
@@ -2285,7 +2293,9 @@ export function createInMemoryRepos(): {
             quantity: line.quantity,
             unitPriceCents: line.unitPriceCents,
             lineTotalCents: totals.lines[idx].lineTotalCents,
-            taxAllocationSnapshot: offlineTaxLines?.[idx] ? structuredClone(offlineTaxLines[idx]) : null,
+            taxAllocationSnapshot: offlineTaxLines?.[idx]
+              ? (structuredClone(offlineTaxLines[idx]) as unknown as Record<string, unknown>)
+              : null,
           };
         });
 
@@ -2318,7 +2328,7 @@ export function createInMemoryRepos(): {
           cashierNameSnapshot: actor.displayName,
           status: 'completed',
           currencyCode: 'EUR',
-          subtotalCents: totals.subtotalCents,
+          subtotalCents: preservedOfflineTaxSnapshot?.taxableBaseCents ?? totals.subtotalCents,
           totalCents: totals.totalCents,
           paidCents: totals.totalCents,
           remainingDueCents: 0,
@@ -3135,11 +3145,19 @@ export function createInMemoryRepos(): {
       const nextRegime = input.regime ?? shopTaxConfig.regime;
       const regimeChanging = nextRegime !== shopTaxConfig.regime;
 
-      if (regimeChanging && nextRegime !== 'not_confirmed' && !input.confirmFutureTransactions) {
+      if (input.liveCheckoutTaxEnabled === true && nextRegime === 'not_confirmed') {
         throw new DomainConflictError(
-          'Explicit confirmation is required before confirming or changing the Spanish VAT regime. Changes apply strictly to future transactions.',
-          'REGIME_CONFIRMATION_REQUIRED',
-          400
+          'Live checkout VAT calculations cannot be activated while the VAT regime is NOT CONFIRMED.',
+          'REGIME_NOT_CONFIRMED',
+          409
+        );
+      }
+
+      if (input.invoicingEnabled === true && nextRegime === 'not_confirmed') {
+        throw new DomainConflictError(
+          'Full invoice issuance cannot be activated while the VAT regime is NOT CONFIRMED.',
+          'REGIME_NOT_CONFIRMED',
+          409
         );
       }
 
@@ -3148,24 +3166,49 @@ export function createInMemoryRepos(): {
           ? false
           : (input.liveCheckoutTaxEnabled ?? shopTaxConfig.liveCheckoutTaxEnabled);
 
-      if (input.liveCheckoutTaxEnabled === true && nextRegime === 'not_confirmed') {
-        throw new DomainConflictError(
-          'Live checkout tax cannot be enabled while the VAT regime is not_confirmed.',
-          'REGIME_NOT_CONFIRMED',
-          409
-        );
-      }
-
       const nextInvoicingEnabled =
         nextRegime === 'not_confirmed'
           ? false
           : (input.invoicingEnabled ?? shopTaxConfig.invoicingEnabled);
 
-      if (input.invoicingEnabled === true && nextRegime === 'not_confirmed') {
+      const activatingLiveTax = !shopTaxConfig.liveCheckoutTaxEnabled && nextLiveCheckoutTaxEnabled;
+      const activatingInvoicing = !shopTaxConfig.invoicingEnabled && nextInvoicingEnabled;
+
+      if (
+        ((regimeChanging && nextRegime !== 'not_confirmed') ||
+          activatingLiveTax ||
+          activatingInvoicing) &&
+        !input.confirmFutureTransactions
+      ) {
         throw new DomainConflictError(
-          'Full invoicing cannot be enabled while the VAT regime is not_confirmed.',
-          'REGIME_NOT_CONFIRMED',
-          409
+          'Explicit owner confirmation (confirmFutureTransactions = true) is required before confirming the Spanish VAT regime or activating live VAT / full invoicing for future transactions.',
+          'REGIME_CONFIRMATION_REQUIRED',
+          400
+        );
+      }
+
+      const nextSellerLegalName = (input.sellerLegalName ?? shopTaxConfig.sellerLegalName).trim();
+      const nextSellerTaxId = (input.sellerTaxId ?? shopTaxConfig.sellerTaxId).trim().toUpperCase();
+      const nextSellerAddressLine = (
+        input.sellerAddressLine ?? shopTaxConfig.sellerAddressLine
+      ).trim();
+      const nextSellerCity = (input.sellerCity ?? shopTaxConfig.sellerCity).trim();
+      const nextSellerPostalCode = (
+        input.sellerPostalCode ?? shopTaxConfig.sellerPostalCode
+      ).trim();
+
+      if (
+        nextInvoicingEnabled &&
+        (!nextSellerLegalName ||
+          !nextSellerTaxId ||
+          !nextSellerAddressLine ||
+          !nextSellerCity ||
+          !nextSellerPostalCode)
+      ) {
+        throw new DomainConflictError(
+          'Full invoicing cannot be enabled until complete seller legal details (legal name, Spanish NIF/CIF, street address, city, and postal code) are configured.',
+          'INCOMPLETE_SELLER_FISCAL_PROFILE',
+          400
         );
       }
 
@@ -3573,13 +3616,25 @@ export function createInMemoryRepos(): {
       }
 
       const computedLines = input.lines.map((line) => {
-        const calc = calculateSupplierPurchaseLine({
-          quantity: line.quantity,
-          unitCostCents: line.unitCostCents,
-          vatRateBps: line.vatRateBps,
-          recargoApplicable: line.recargoApplicable,
-          recargoRateBps: line.recargoRateBps,
-        });
+        let calc;
+        try {
+          calc = calculateSupplierPurchaseLine({
+            quantity: line.quantity,
+            unitCostCents: line.unitCostCents,
+            vatRateBps: line.vatRateBps,
+            recargoApplicable: line.recargoApplicable,
+            recargoRateBps: line.recargoRateBps,
+            printedTaxableBaseCents: line.printedTaxableBaseCents,
+            printedVatCents: line.printedVatCents,
+            printedRecargoCents: line.printedRecargoCents,
+            printedLineTotalCents: line.printedLineTotalCents,
+          });
+        } catch (err) {
+          if (err instanceof TaxCalculationError) {
+            throw new DomainConflictError(err.message, err.code, 400);
+          }
+          throw err;
+        }
         return {
           id: nextSupplierPurchaseItemId++,
           purchaseId: nextSupplierPurchaseId,
@@ -3595,6 +3650,10 @@ export function createInMemoryRepos(): {
           recargoRateBps: line.recargoApplicable ? (line.recargoRateBps ?? 0) : 0,
           recargoCents: calc.recargoCents,
           lineTotalCents: calc.lineTotalCents,
+          calculatedVatCents: calc.calculatedVatCents,
+          calculatedRecargoCents: calc.calculatedRecargoCents,
+          calculatedLineTotalCents: calc.calculatedLineTotalCents,
+          reconciliationVarianceCents: calc.reconciliationVarianceCents,
         };
       });
 
@@ -3665,10 +3724,16 @@ export function createInMemoryRepos(): {
           409
         );
       }
-      if (!shopTaxConfig.sellerLegalName.trim() || !shopTaxConfig.sellerTaxId.trim()) {
+      if (
+        !shopTaxConfig.sellerLegalName.trim() ||
+        !shopTaxConfig.sellerTaxId.trim() ||
+        !shopTaxConfig.sellerAddressLine.trim() ||
+        !shopTaxConfig.sellerCity.trim() ||
+        !shopTaxConfig.sellerPostalCode.trim()
+      ) {
         throw new DomainConflictError(
-          'Seller legal name and Spanish NIF/CIF must be configured before issuing full invoices.',
-          'SELLER_FISCAL_PROFILE_INCOMPLETE',
+          'Complete seller legal details (legal name, Spanish NIF/CIF, street address, city, and postal code) are required before issuing a full invoice.',
+          'INCOMPLETE_SELLER_FISCAL_PROFILE',
           400
         );
       }
@@ -3709,6 +3774,16 @@ export function createInMemoryRepos(): {
               409
             );
           }
+          const existingSaleInvoice = invoicesList.find(
+            (i) => i.saleId === sale.id && i.invoiceType === 'full'
+          );
+          if (existingSaleInvoice) {
+            throw new DomainConflictError(
+              `Sale ${sale.saleNumber} already has full invoice ${existingSaleInvoice.invoiceNumber}. Issue a rectificative invoice to make corrections.`,
+              'SALE_ALREADY_INVOICED',
+              409
+            );
+          }
           saleNumberSnapshot = sale.saleNumber;
           for (const item of sale.items) {
             lineMeta.push({ description: item.productNameSnapshot, sku: item.skuSnapshot });
@@ -3723,7 +3798,7 @@ export function createInMemoryRepos(): {
                 taxConfigVersion: shopTaxConfig.configVersion,
                 priceInputMode: shopTaxConfig.priceInputMode,
                 calculatedAt: invoiceDateIso,
-                cartDiscountCents: input.cartDiscountCents ?? 0,
+                cartDiscountCents: 0,
                 includeRecargoOnSale: Boolean(input.includeRecargo),
                 lines: sale.items.map((item) => {
                   const prod = productsList.find((p) => p.id === item.productId);
@@ -3767,6 +3842,13 @@ export function createInMemoryRepos(): {
               }
               throw err;
             }
+          }
+          if (snapshot.totalPayableCents !== sale.totalCents) {
+            throw new DomainConflictError(
+              `Invoice total (${snapshot.totalPayableCents}c) does not reconcile with completed sale total (${sale.totalCents}c).`,
+              'INVOICE_SALE_TOTAL_MISMATCH',
+              409
+            );
           }
         } else {
           if (!input.lines || input.lines.length === 0) {
@@ -3900,6 +3982,27 @@ export function createInMemoryRepos(): {
     },
 
     issueCorrectionInvoice: async (originalInvoiceId, input, actor) => {
+      if (shopTaxConfig.regime === 'not_confirmed' || !shopTaxConfig.invoicingEnabled) {
+        throw new DomainConflictError(
+          'Rectificative invoice issuance is disabled until the OWNER confirms the Spanish VAT regime and enables invoicing.',
+          'INVOICING_NOT_ACTIVATED',
+          409
+        );
+      }
+      if (
+        !shopTaxConfig.sellerLegalName.trim() ||
+        !shopTaxConfig.sellerTaxId.trim() ||
+        !shopTaxConfig.sellerAddressLine.trim() ||
+        !shopTaxConfig.sellerCity.trim() ||
+        !shopTaxConfig.sellerPostalCode.trim()
+      ) {
+        throw new DomainConflictError(
+          'Complete seller legal details (legal name, Spanish NIF/CIF, street address, city, and postal code) are required before issuing a rectificative invoice.',
+          'INCOMPLETE_SELLER_FISCAL_PROFILE',
+          400
+        );
+      }
+
       const idempotencyKey = input.idempotencyKey?.trim() || null;
       const series = (
         input.invoiceSeries?.trim() ||
@@ -3919,6 +4022,13 @@ export function createInMemoryRepos(): {
         const orig = invoicesList.find((i) => i.id === originalInvoiceId);
         if (!orig) {
           throw new DomainConflictError('Original invoice not found.', 'INVOICE_NOT_FOUND', 404);
+        }
+        if (orig.invoiceType === 'rectificative') {
+          throw new DomainConflictError(
+            'Cannot issue a rectificative invoice against another rectificative invoice. Reference the original full invoice instead.',
+            'CANNOT_RECTIFY_RECTIFICATIVE',
+            409
+          );
         }
 
         const nextSeq = (invoiceSequenceMap.get(series) ?? 0) + 1;

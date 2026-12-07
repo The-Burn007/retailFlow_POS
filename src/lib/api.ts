@@ -1275,7 +1275,11 @@ export const apiClient = {
         unitCostCents: number;
         vatRateBps: number;
         recargoApplicable: boolean;
-        recargoRateBps?: number;
+        recargoRateBps?: number | null;
+        printedTaxableBaseCents?: number | null;
+        printedVatCents?: number | null;
+        printedRecargoCents?: number | null;
+        printedLineTotalCents?: number | null;
       }>;
     }
   ) {

@@ -36,9 +36,9 @@ const REGIME_OPTIONS: Array<{
     titleEs: 'A. No confirmado (estado inicial seguro)',
     titleEn: 'A. Not confirmed (safe initial state)',
     descEs:
-      'El cálculo de IVA en caja y la emisión de facturas completas permanecen desactivados hasta que tu gestor confirme el régimen.',
+      'El cálculo de IVA en caja y la emisión de facturas completas permanecen desactivados hasta confirmar de forma fiable el régimen legal aplicable (fuentes oficiales AEAT / Hacienda o asesoramiento profesional si lo deseas).',
     descEn:
-      'Live checkout VAT calculation and full invoice issuance remain inactive until your tax advisor confirms the regime.',
+      'Live checkout VAT calculation and full invoice issuance remain inactive until you reliably confirm the applicable legal regime (via official AEAT / Hacienda guidance, or optional professional review).',
   },
   {
     value: 'general_vat',
@@ -63,9 +63,9 @@ const REGIME_OPTIONS: Array<{
     titleEs: 'D. Mixto / Especial',
     titleEn: 'D. Mixed / Special Regime',
     descEs:
-      'Para negocios con sectores diferenciados o tratamiento especial confirmado por un asesor fiscal.',
+      'Para negocios con sectores diferenciados o tratamiento especial verificado conforme a la normativa fiscal española.',
     descEn:
-      'For businesses with differentiated sectors or special VAT treatment confirmed by a tax advisor.',
+      'For businesses with differentiated sectors or special VAT treatment verified under Spanish tax rules.',
   },
 ];
 
@@ -145,17 +145,45 @@ export function TaxSettingsPanel() {
 
   const regimeChangingToConfirmed =
     config !== null && regime !== config.regime && regime !== 'not_confirmed';
+  const activatingLiveTax =
+    config !== null &&
+    !config.liveCheckoutTaxEnabled &&
+    regime !== 'not_confirmed' &&
+    liveCheckoutTaxEnabled;
+  const activatingInvoicing =
+    config !== null && !config.invoicingEnabled && regime !== 'not_confirmed' && invoicingEnabled;
+  const requiresExplicitConfirmation =
+    regimeChangingToConfirmed || activatingLiveTax || activatingInvoicing;
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
     if (!canManageTax) return;
-    if (regimeChangingToConfirmed && !confirmFutureTransactions) {
+    if (requiresExplicitConfirmation && !confirmFutureTransactions) {
       setNotice({
         tone: 'error',
         message:
           locale === 'es'
-            ? 'Debes marcar la casilla de confirmación antes de cambiar el régimen de IVA para operaciones futuras.'
-            : 'Please check the explicit confirmation box before changing the Spanish VAT regime for future transactions.',
+            ? 'Debes marcar la casilla de confirmación antes de confirmar el régimen o activar el IVA / facturación para operaciones futuras.'
+            : 'Please check the explicit confirmation box before confirming the VAT regime or enabling live VAT / invoicing for future transactions.',
+      });
+      return;
+    }
+
+    if (
+      regime !== 'not_confirmed' &&
+      invoicingEnabled &&
+      (!sellerLegalName.trim() ||
+        !sellerTaxId.trim() ||
+        !sellerAddressLine.trim() ||
+        !sellerCity.trim() ||
+        !sellerPostalCode.trim())
+    ) {
+      setNotice({
+        tone: 'error',
+        message:
+          locale === 'es'
+            ? 'Completa todos los datos fiscales del emisor (nombre legal, NIF/CIF, domicilio, ciudad y código postal) antes de activar la facturación.'
+            : 'Complete all seller legal details (legal name, Spanish NIF/CIF, street address, city, and postal code) before enabling invoicing.',
       });
       return;
     }
@@ -247,8 +275,8 @@ export function TaxSettingsPanel() {
             </p>
             <p className="leading-relaxed">
               {locale === 'es'
-                ? 'Territorio: España peninsular · Estructura: Autónomo · Moneda: EUR · Proveedores exclusivamente nacionales (sin importaciones). Confirma con tu gestor si te corresponde Régimen General o Recargo de Equivalencia y verifica las categorías de productos antes de activar el IVA en ventas reales.'
-                : 'Territory: Mainland Spain · Structure: Autónomo · Currency: EUR · Domestic Spanish suppliers only (no imports). Confirm with your tax advisor whether General VAT or Recargo de Equivalencia applies, and verify category classifications before enabling live checkout tax.'}
+                ? 'Territorio: España peninsular · Estructura: Autónomo · Moneda: EUR · Proveedores exclusivamente nacionales (sin importaciones). No se requiere cuenta de gestoría de pago en la app: verifica mediante fuentes oficiales de la AEAT / Hacienda (o asesoramiento profesional si lo prefieres) si corresponde Régimen General o Recargo de Equivalencia y verifica las categorías antes de activar el IVA en caja.'
+                : 'Territory: Mainland Spain · Structure: Autónomo · Currency: EUR · Domestic Spanish suppliers only (no imports). No paid accountant account is required in the app: verify via official AEAT / Hacienda guidance (or optional professional advice) whether General VAT or Recargo de Equivalencia applies, and verify product categories before enabling live checkout tax.'}
             </p>
           </div>
         </div>
@@ -407,8 +435,8 @@ export function TaxSettingsPanel() {
                     </strong>
                     <span className="text-ink-muted">
                       {locale === 'es'
-                        ? 'Requiere régimen confirmado y datos fiscales completos del vendedor (nombre legal y NIF).'
-                        : 'Requires confirmed regime and complete seller legal profile (legal name and Spanish NIF).'}
+                        ? 'Requiere régimen confirmado y datos fiscales completos del vendedor (nombre legal, NIF, domicilio, ciudad y código postal).'
+                        : 'Requires confirmed regime and complete seller legal profile (legal name, Spanish NIF, street address, city, and postal code).'}
                     </span>
                   </span>
                 </label>
@@ -475,8 +503,8 @@ export function TaxSettingsPanel() {
                 </div>
               </div>
 
-              {/* Explicit Confirmation Gate when Changing Regime */}
-              {regimeChangingToConfirmed ? (
+              {/* Explicit Confirmation Gate when Changing Regime or Activating Live Tax / Invoicing */}
+              {requiresExplicitConfirmation ? (
                 <div className="rounded-[10px] border border-status-warn/40 bg-highlight p-3.5 space-y-2">
                   <label className="flex items-start gap-2.5 text-xs text-highlight-ink cursor-pointer">
                     <input
@@ -493,8 +521,8 @@ export function TaxSettingsPanel() {
                           : 'Mandatory explicit confirmation: '}
                       </strong>
                       {locale === 'es'
-                        ? 'Confirmo que este régimen fiscal ha sido verificado y que solo aplicará a operaciones futuras, manteniendo intactas las ventas históricas.'
-                        : 'I confirm this Spanish VAT regime has been verified and applies strictly to future transactions without altering historical sales.'}
+                        ? 'Confirmo que el régimen fiscal y el tratamiento de productos han sido verificados y que esta activación solo aplicará a operaciones futuras, manteniendo intactas las ventas históricas.'
+                        : 'I confirm that the Spanish VAT regime and product tax treatment have been verified and that this change applies strictly to future transactions without altering historical sales.'}
                     </span>
                   </label>
                 </div>
@@ -508,8 +536,8 @@ export function TaxSettingsPanel() {
                   onChange={(e) => setReason(e.target.value)}
                   placeholder={
                     locale === 'es'
-                      ? 'Ej. Confirmado con gestor fiscal'
-                      : 'e.g. Confirmed with tax advisor'
+                      ? 'Ej. Confirmado con alta censal AEAT (Modelo 036/037)'
+                      : 'e.g. Confirmed against AEAT registration (Modelo 036/037)'
                   }
                 />
                 <TextField

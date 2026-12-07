@@ -759,4 +759,459 @@ describe('Spanish VAT Phase 01 API integration, RBAC, offline & concurrency', ()
     expect(report.summary.potentiallyDeductibleInputVatCents).toBe(0);
     expect(report.summary.supplierRecargoDeEquivalenciaCents).toBe(400);
   });
+
+  it('Phase 01A: enforces strict supplier recargo selection and ±0.02 EUR printed invoice reconciliation via API', async () => {
+    const env = await bootstrapTaxEnv();
+    appsToClose.push(env.app);
+
+    // Missing recargoApplicable MUST fail with 400 (never silently default to false)
+    const missingRecargo = await env.app.inject({
+      method: 'POST',
+      url: '/api/supplier-purchases',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        supplierName: 'Distribuidora Sur SL',
+        supplierTaxId: 'B11223344',
+        supplierInvoiceNumber: 'F-NO-RE-FLAG',
+        invoiceDate: '2026-03-01T00:00:00.000Z',
+        lines: [
+          {
+            description: 'Aceite de palma',
+            quantity: 2,
+            unitCostCents: 1000,
+            vatRateBps: 1000,
+          },
+        ],
+      },
+    });
+    expect(missingRecargo.statusCode).toBe(400);
+
+    // recargoApplicable: true with 0/missing recargoRateBps MUST fail with 400
+    const badRecargoTrue = await env.app.inject({
+      method: 'POST',
+      url: '/api/supplier-purchases',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        supplierName: 'Distribuidora Sur SL',
+        supplierTaxId: 'B11223344',
+        supplierInvoiceNumber: 'F-BAD-RE-TRUE',
+        invoiceDate: '2026-03-01T00:00:00.000Z',
+        lines: [
+          {
+            description: 'Aceite de palma',
+            quantity: 2,
+            unitCostCents: 1000,
+            vatRateBps: 1000,
+            recargoApplicable: true,
+            recargoRateBps: 0,
+          },
+        ],
+      },
+    });
+    expect(badRecargoTrue.statusCode).toBe(400);
+
+    // recargoApplicable: false with non-zero recargoRateBps MUST fail with 400
+    const badRecargoFalse = await env.app.inject({
+      method: 'POST',
+      url: '/api/supplier-purchases',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        supplierName: 'Distribuidora Sur SL',
+        supplierTaxId: 'B11223344',
+        supplierInvoiceNumber: 'F-BAD-RE-FALSE',
+        invoiceDate: '2026-03-01T00:00:00.000Z',
+        lines: [
+          {
+            description: 'Aceite de palma',
+            quantity: 2,
+            unitCostCents: 1000,
+            vatRateBps: 1000,
+            recargoApplicable: false,
+            recargoRateBps: 140,
+          },
+        ],
+      },
+    });
+    expect(badRecargoFalse.statusCode).toBe(400);
+
+    // Printed invoice amounts within ±€0.02 tolerance succeed and store both printed & calculated values
+    const reconciledRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/supplier-purchases',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        supplierName: 'Distribuidora Sur SL',
+        supplierTaxId: 'B11223344',
+        supplierInvoiceNumber: 'F-RECONCILED-001',
+        invoiceDate: '2026-03-01T00:00:00.000Z',
+        lines: [
+          {
+            description: 'Especias varias',
+            quantity: 1,
+            unitCostCents: 1000,
+            vatRateBps: 1000,
+            recargoApplicable: true,
+            recargoRateBps: 140,
+            printedTaxableBaseCents: 1000,
+            printedVatCents: 101, // +1c rounding
+            printedRecargoCents: 14,
+            printedLineTotalCents: 1115,
+          },
+        ],
+      },
+    });
+    expect(reconciledRes.statusCode).toBe(201);
+    const recLine = reconciledRes.json().purchase.lines[0];
+    expect(recLine.vatCents).toBe(101);
+    expect(recLine.calculatedVatCents).toBe(100);
+    expect(recLine.reconciliationVarianceCents).toBe(1);
+    expect(recLine.lineTotalCents).toBe(1115);
+
+    // Discrepancy > €0.02 MUST fail with 400
+    const excessiveVariance = await env.app.inject({
+      method: 'POST',
+      url: '/api/supplier-purchases',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        supplierName: 'Distribuidora Sur SL',
+        supplierTaxId: 'B11223344',
+        supplierInvoiceNumber: 'F-EXCESS-VAR',
+        invoiceDate: '2026-03-01T00:00:00.000Z',
+        lines: [
+          {
+            description: 'Especias varias',
+            quantity: 1,
+            unitCostCents: 1000,
+            vatRateBps: 1000,
+            recargoApplicable: false,
+            printedVatCents: 105, // +5c exceeds ±€0.02
+            printedLineTotalCents: 1105,
+          },
+        ],
+      },
+    });
+    expect(excessiveVariance.statusCode).toBe(400);
+    expect(excessiveVariance.json().code).toBe('SUPPLIER_INVOICE_RECONCILIATION_MISMATCH');
+  });
+
+  it('Phase 01A: enforces strict backend activation gates, seller profile completeness, invoice immutability/duplicate guards, and checkout/sync tampering protection', async () => {
+    const env = await bootstrapTaxEnv();
+    appsToClose.push(env.app);
+
+    // 1. Enabling invoicingEnabled while not_confirmed MUST return 409 (not silently coerced)
+    const invWhileUnconfirmed = await env.app.inject({
+      method: 'PUT',
+      url: '/api/tax/config',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        regime: 'not_confirmed',
+        invoicingEnabled: true,
+      },
+    });
+    expect(invWhileUnconfirmed.statusCode).toBe(409);
+    expect(invWhileUnconfirmed.json().code).toBe('REGIME_NOT_CONFIRMED');
+
+    // 2. Confirm regime WITHOUT live tax or invoicing first
+    const confirmOnly = await env.app.inject({
+      method: 'PUT',
+      url: '/api/tax/config',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        regime: 'general_vat',
+        liveCheckoutTaxEnabled: false,
+        invoicingEnabled: false,
+        confirmFutureTransactions: true,
+      },
+    });
+    expect(confirmOnly.statusCode).toBe(200);
+
+    // 3. Turning liveCheckoutTaxEnabled ON later WITHOUT confirmFutureTransactions: true MUST fail with 400
+    const toggleLiveNoConfirm = await env.app.inject({
+      method: 'PUT',
+      url: '/api/tax/config',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        liveCheckoutTaxEnabled: true,
+      },
+    });
+    expect(toggleLiveNoConfirm.statusCode).toBe(400);
+    expect(toggleLiveNoConfirm.json().code).toBe('REGIME_CONFIRMATION_REQUIRED');
+
+    // 4. Enabling invoicingEnabled with incomplete seller address/city/postalCode MUST fail with 400
+    const incompleteSeller = await env.app.inject({
+      method: 'PUT',
+      url: '/api/tax/config',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        invoicingEnabled: true,
+        sellerLegalName: 'Amara Diallo',
+        sellerTaxId: 'X1234567L',
+        sellerAddressLine: '',
+        sellerCity: '',
+        sellerPostalCode: '',
+        confirmFutureTransactions: true,
+      },
+    });
+    expect(incompleteSeller.statusCode).toBe(400);
+    expect(incompleteSeller.json().code).toBe('INCOMPLETE_SELLER_FISCAL_PROFILE');
+
+    // 5. Complete seller profile and activate live tax + invoicing
+    const enableAll = await env.app.inject({
+      method: 'PUT',
+      url: '/api/tax/config',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        liveCheckoutTaxEnabled: true,
+        invoicingEnabled: true,
+        sellerLegalName: 'Amara Diallo',
+        sellerTaxId: 'X1234567L',
+        sellerAddressLine: 'Calle Mayor 1',
+        sellerCity: 'Madrid',
+        sellerPostalCode: '28013',
+        confirmFutureTransactions: true,
+      },
+    });
+    expect(enableAll.statusCode).toBe(200);
+
+    // 6. Seed & verify Packaged Food @ 10%, create product
+    const seedRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/tax/categories/seed-defaults',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+    });
+    const packagedCat = (seedRes.json().categories as Array<{ id: number; name: string }>).find(
+      (c) => c.name === 'Packaged Food'
+    )!;
+    await env.app.inject({
+      method: 'PUT',
+      url: `/api/tax/categories/${packagedCat.id}`,
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        taxTreatment: 'reduced',
+        vatRateBps: 1000,
+        recargoRateBps: 140,
+        taxVerificationStatus: 'verified',
+      },
+    });
+    const prod = await env.app.inject({
+      method: 'POST',
+      url: '/api/products',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        sku: 'SAFE-001',
+        name: 'Gari 1kg',
+        category: 'Packaged Food',
+        purchasePriceCents: 300,
+        unitPriceCents: 1100,
+        stockQuantity: 20,
+        lowStockThreshold: 2,
+      },
+    });
+    const productId = prod.json().id as number;
+
+    // 7. Online sale MUST reject client-submitted taxSnapshot / financialBreakdownSnapshot (400)
+    const clientTaxAttempt = await env.app.inject({
+      method: 'POST',
+      url: '/api/sales',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        clientSaleUuid: 'client-tax-injection-001',
+        terminalId: env.terminalId,
+        items: [{ productId, quantity: 1 }],
+        financialBreakdownSnapshot: { fake: true },
+      },
+    });
+    expect(clientTaxAttempt.statusCode).toBe(400);
+
+    // 8. Create draft sale -> issuing full invoice on draft (non-completed) sale MUST fail with 409
+    const draft = await env.app.inject({
+      method: 'POST',
+      url: '/api/sales',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        clientSaleUuid: 'draft-not-completed-001',
+        terminalId: env.terminalId,
+        items: [{ productId, quantity: 1 }],
+      },
+    });
+    expect(draft.statusCode).toBe(201);
+    const saleId = draft.json().sale.id as number;
+
+    const draftInv = await env.app.inject({
+      method: 'POST',
+      url: '/api/invoices',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        saleId,
+        customerLegalName: 'Cliente Prueba',
+      },
+    });
+    expect(draftInv.statusCode).toBe(409);
+    expect(draftInv.json().code).toBe('SALE_NOT_COMPLETED');
+
+    // Complete sale
+    await env.app.inject({
+      method: 'POST',
+      url: `/api/sales/${saleId}/payments`,
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        idempotencyKey: 'pay-safe-001',
+        method: 'cash',
+        amountCents: 1100,
+        tenderedCents: 1100,
+      },
+    });
+    await env.app.inject({
+      method: 'POST',
+      url: `/api/sales/${saleId}/confirm`,
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+    });
+
+    // Issue full invoice #1
+    const inv1 = await env.app.inject({
+      method: 'POST',
+      url: '/api/invoices',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        saleId,
+        idempotencyKey: 'inv-safe-1',
+        customerLegalName: 'Cliente Prueba',
+      },
+    });
+    expect(inv1.statusCode).toBe(201);
+    const inv1Id = inv1.json().invoice.id as number;
+
+    // 9. Duplicate full invoice for the SAME sale with a different idempotencyKey MUST fail with 409
+    const dupSaleInv = await env.app.inject({
+      method: 'POST',
+      url: '/api/invoices',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        saleId,
+        idempotencyKey: 'inv-safe-2-different-key',
+        customerLegalName: 'Cliente Prueba',
+      },
+    });
+    expect(dupSaleInv.statusCode).toBe(409);
+    expect(dupSaleInv.json().code).toBe('SALE_ALREADY_INVOICED');
+
+    // 10. No edit/delete endpoints exist for issued invoices (404)
+    for (const method of ['PUT', 'PATCH', 'DELETE'] as const) {
+      const mutRes = await env.app.inject({
+        method,
+        url: `/api/invoices/${inv1Id}`,
+        headers: { authorization: `Bearer ${env.ownerToken}` },
+        payload: { totalPayableCents: 0 },
+      });
+      expect(mutRes.statusCode).toBe(404);
+    }
+
+    // 11. Rectificative invoice succeeds, and rectifying a rectificative MUST fail with 409
+    const rect1 = await env.app.inject({
+      method: 'POST',
+      url: `/api/invoices/${inv1Id}/rectify`,
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        idempotencyKey: 'rect-safe-1',
+        correctionReason: 'Customer NIF correction',
+      },
+    });
+    expect(rect1.statusCode).toBe(201);
+    const rect1Id = rect1.json().invoice.id as number;
+
+    const rectOfRect = await env.app.inject({
+      method: 'POST',
+      url: `/api/invoices/${rect1Id}/rectify`,
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        idempotencyKey: 'rect-safe-2',
+        correctionReason: 'Should not rectify a rectificative',
+      },
+    });
+    expect(rectOfRect.statusCode).toBe(409);
+    expect(rectOfRect.json().code).toBe('CANNOT_RECTIFY_RECTIFICATIVE');
+
+    // 12. Disabling invoicing blocks rectificative issuance too (409 INVOICING_NOT_ACTIVATED)
+    await env.app.inject({
+      method: 'PUT',
+      url: '/api/tax/config',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: { invoicingEnabled: false },
+    });
+    const rectWhenDisabled = await env.app.inject({
+      method: 'POST',
+      url: `/api/invoices/${inv1Id}/rectify`,
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        idempotencyKey: 'rect-when-disabled',
+        correctionReason: 'Must be rejected when invoicing is off',
+      },
+    });
+    expect(rectWhenDisabled.statusCode).toBe(409);
+    expect(rectWhenDisabled.json().code).toBe('INVOICING_NOT_ACTIVATED');
+
+    // 13. Offline sync MUST reject tampered taxSnapshot whose total doesn't reconcile with sale total
+    const tamperedSnap = calculateSaleTax({
+      regime: 'general_vat',
+      taxConfigVersion: 1,
+      priceInputMode: 'vat_inclusive',
+      lines: [
+        {
+          productId,
+          quantity: 1,
+          unitPriceCents: 1100,
+          classification: {
+            productId,
+            source: 'category',
+            verified: true,
+            taxTreatment: 'reduced',
+            vatRateBps: 1000,
+            recargoRateBps: 140,
+            effectiveFrom: null,
+            effectiveTo: null,
+            categoryId: packagedCat.id,
+            categoryName: 'Packaged Food',
+            overrideId: null,
+            rejectionReason: null,
+          },
+        },
+      ],
+    });
+    const badOfflineSync = await env.app.inject({
+      method: 'POST',
+      url: '/api/sync/operations',
+      headers: { authorization: `Bearer ${env.ownerToken}` },
+      payload: {
+        operationId: 'offline-tampered-snap-001',
+        deviceId: 'POS-TERM-OFFLINE-1',
+        entity: 'cash_sale',
+        operation: 'create',
+        payload: {
+          clientSaleUuid: 'offline-tampered-sale-001',
+          localReceiptRef: 'OFF-BAD-001',
+          terminalId: env.terminalId,
+          paymentMethod: 'cash',
+          cashTenderedCents: 1500,
+          occurredAt: '2026-03-01T10:00:00.000Z',
+          items: [
+            {
+              productId,
+              sku: 'SAFE-001',
+              name: 'Gari 1kg',
+              unitPriceCents: 1100,
+              quantity: 1,
+            },
+          ],
+          taxConfigVersion: 1,
+          taxSnapshot: {
+            ...tamperedSnap,
+            totalVatCents: 0, // breaks base + vat == total
+          },
+        },
+      },
+    });
+    expect(badOfflineSync.statusCode).toBe(400);
+    expect(badOfflineSync.json().code).toBe('INVALID_OFFLINE_TAX_SNAPSHOT');
+  });
 });
+

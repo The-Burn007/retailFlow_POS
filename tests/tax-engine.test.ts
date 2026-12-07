@@ -8,6 +8,7 @@ import {
   resolveProductTaxClassification,
   roundDivHalfUp,
   TaxCalculationError,
+  validateOfflineSaleTaxSnapshot,
 } from '../src/shared/tax-engine.ts';
 import type {
   ProductTaxOverrideRecord,
@@ -411,7 +412,147 @@ describe('Spanish VAT calculation engine (Phase 01)', () => {
       lineTotalCents: 12620,
       vatRateBps: 2100,
       recargoRateBps: 520,
+      calculatedVatCents: 2100,
+      calculatedRecargoCents: 520,
+      calculatedLineTotalCents: 12620,
+      reconciliationVarianceCents: 0,
     });
+  });
+
+  it('enforces explicit supplier recargo consistency and ±0.02 EUR printed invoice reconciliation (Phase 01A)', () => {
+    // recargoApplicable: true with 0/missing recargoRateBps MUST fail
+    expect(() =>
+      calculateSupplierPurchaseLine({
+        quantity: 2,
+        unitCostCents: 1000,
+        vatRateBps: 1000,
+        recargoApplicable: true,
+        recargoRateBps: 0,
+      })
+    ).toThrow(TaxCalculationError);
+
+    // recargoApplicable: false with non-zero recargoRateBps MUST fail
+    expect(() =>
+      calculateSupplierPurchaseLine({
+        quantity: 2,
+        unitCostCents: 1000,
+        vatRateBps: 1000,
+        recargoApplicable: false,
+        recargoRateBps: 140,
+      })
+    ).toThrow(TaxCalculationError);
+
+    // Printed invoice amounts within ±€0.02 tolerance succeed and preserve both printed & calculated figures
+    const reconciled = calculateSupplierPurchaseLine({
+      quantity: 3,
+      unitCostCents: 333, // €9.99 base -> calculated 21% VAT = 210c, calculated 5.2% RE = 52c, calc total = 1261c
+      vatRateBps: 2100,
+      recargoApplicable: true,
+      recargoRateBps: 520,
+      printedTaxableBaseCents: 999,
+      printedVatCents: 211, // +1c rounding difference on supplier invoice
+      printedRecargoCents: 51, // -1c rounding difference on supplier invoice
+      printedLineTotalCents: 1261,
+    });
+    expect(reconciled.vatCents).toBe(211);
+    expect(reconciled.calculatedVatCents).toBe(210);
+    expect(reconciled.recargoCents).toBe(51);
+    expect(reconciled.calculatedRecargoCents).toBe(52);
+    expect(reconciled.lineTotalCents).toBe(1261);
+    expect(reconciled.calculatedLineTotalCents).toBe(1261);
+    expect(reconciled.reconciliationVarianceCents).toBe(0);
+
+    // Printed VAT variance of +2c is within tolerance and records +2c variance
+    const withinTwoCents = calculateSupplierPurchaseLine({
+      quantity: 1,
+      unitCostCents: 1000,
+      vatRateBps: 1000,
+      recargoApplicable: false,
+      printedVatCents: 102,
+      printedLineTotalCents: 1102,
+    });
+    expect(withinTwoCents.vatCents).toBe(102);
+    expect(withinTwoCents.calculatedVatCents).toBe(100);
+    expect(withinTwoCents.reconciliationVarianceCents).toBe(2);
+
+    // Printed VAT variance of +3c exceeds ±€0.02 tolerance -> MUST reject
+    expect(() =>
+      calculateSupplierPurchaseLine({
+        quantity: 1,
+        unitCostCents: 1000,
+        vatRateBps: 1000,
+        recargoApplicable: false,
+        printedVatCents: 103,
+        printedLineTotalCents: 1103,
+      })
+    ).toThrow(TaxCalculationError);
+
+    // Printed total != base + vat + recargo -> MUST reject
+    expect(() =>
+      calculateSupplierPurchaseLine({
+        quantity: 1,
+        unitCostCents: 1000,
+        vatRateBps: 1000,
+        recargoApplicable: false,
+        printedVatCents: 100,
+        printedLineTotalCents: 1101,
+      })
+    ).toThrow(TaxCalculationError);
+  });
+
+  it('validates offline sale tax snapshots strictly without recalculating with current rates (Phase 01A)', () => {
+    const validSnap = calculateSaleTax({
+      regime: 'general_vat',
+      taxConfigVersion: 1,
+      priceInputMode: 'vat_inclusive',
+      lines: [
+        {
+          productId: 1,
+          quantity: 1,
+          unitPriceCents: 1040,
+          classification: {
+            productId: 1,
+            source: 'category',
+            verified: true,
+            taxTreatment: 'super_reduced',
+            vatRateBps: 400,
+            recargoRateBps: 50,
+            effectiveFrom: null,
+            effectiveTo: null,
+            categoryId: 1,
+            categoryName: 'Packaged Food',
+            overrideId: null,
+            rejectionReason: null,
+          },
+        },
+      ],
+    });
+
+    const verified = validateOfflineSaleTaxSnapshot({
+      snapshot: validSnap,
+      expectedTotalCents: 1040,
+      expectedLineCount: 1,
+    });
+    expect(verified.totalVatCents).toBe(40);
+    expect(verified.taxableBaseCents).toBe(1000);
+
+    // Tampered totalPayableCents must fail
+    expect(() =>
+      validateOfflineSaleTaxSnapshot({
+        snapshot: { ...validSnap, totalPayableCents: 999 },
+        expectedTotalCents: 1040,
+        expectedLineCount: 1,
+      })
+    ).toThrow(TaxCalculationError);
+
+    // Tampered arithmetic (base + vat != totalPayableCents) must fail
+    expect(() =>
+      validateOfflineSaleTaxSnapshot({
+        snapshot: { ...validSnap, totalVatCents: 0 },
+        expectedTotalCents: 1040,
+        expectedLineCount: 1,
+      })
+    ).toThrow(TaxCalculationError);
   });
 
   it('aggregates Spanish tax report across sales, refunds, and domestic supplier purchases', () => {
@@ -496,6 +637,10 @@ describe('Spanish VAT calculation engine (Phase 01)', () => {
           recargoRateBps: 520,
           recargoCents: 260,
           lineTotalCents: 6310,
+          calculatedVatCents: 1050,
+          calculatedRecargoCents: 260,
+          calculatedLineTotalCents: 6310,
+          reconciliationVarianceCents: 0,
         },
       ],
       recordedByStaffId: 1,

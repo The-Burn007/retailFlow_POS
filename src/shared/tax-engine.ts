@@ -12,22 +12,23 @@
  */
 
 import { assertSafeNonNegativeInt, assertSafePositiveInt, bigIntToSafeNumber } from './money.ts';
-import type {
-  CategoryTaxMetadata,
-  PriceInputMode,
-  ProductTaxOverrideRecord,
-  RefundTaxSnapshot,
-  ResolvedProductTaxClassification,
-  SaleItemTaxSnapshot,
-  SaleTaxSnapshot,
-  SpanishTaxReportResponse,
-  SpanishVatRegime,
-  SupplierPurchaseRecord,
-  TaxRateBucketBreakdown,
-  TaxReportPeriodSummary,
-  TaxReportRateRow,
-  TaxTreatment,
-  UnclassifiedProductWarning,
+import {
+  SUPPLIER_RECONCILIATION_TOLERANCE_CENTS,
+  type CategoryTaxMetadata,
+  type PriceInputMode,
+  type ProductTaxOverrideRecord,
+  type RefundTaxSnapshot,
+  type ResolvedProductTaxClassification,
+  type SaleItemTaxSnapshot,
+  type SaleTaxSnapshot,
+  type SpanishTaxReportResponse,
+  type SpanishVatRegime,
+  type SupplierPurchaseRecord,
+  type TaxRateBucketBreakdown,
+  type TaxReportPeriodSummary,
+  type TaxReportRateRow,
+  type TaxTreatment,
+  type UnclassifiedProductWarning,
 } from './tax-types.ts';
 import type { CategoryRecord, ProductRecord, RefundRecord, SaleRecord } from './types.ts';
 
@@ -639,13 +640,25 @@ export function calculateRefundTaxFromSaleSnapshot(params: {
 /**
  * Computes domestic Spanish supplier purchase line amounts keeping supplier VAT
  * and recargo de equivalencia strictly separated and identifiable.
+ *
+ * Phase 01A safety guarantees:
+ * - Never assumes VAT or recargo rates.
+ * - Requires explicit `recargoApplicable` (true -> recargoRateBps > 0 required;
+ *   false -> recargoRateBps must be 0 or omitted).
+ * - Supports recording exact printed supplier invoice amounts and reconciles
+ *   them against calculated values within ±€0.02 (SUPPLIER_RECONCILIATION_TOLERANCE_CENTS).
+ * - Stores both authoritative printed amounts and calculated figures for auditability.
  */
 export function calculateSupplierPurchaseLine(params: {
   quantity: number;
   unitCostCents: number;
   vatRateBps: number;
   recargoApplicable: boolean;
-  recargoRateBps?: number;
+  recargoRateBps?: number | null;
+  printedTaxableBaseCents?: number | null;
+  printedVatCents?: number | null;
+  printedRecargoCents?: number | null;
+  printedLineTotalCents?: number | null;
 }): {
   taxableBaseCents: number;
   vatCents: number;
@@ -653,27 +666,185 @@ export function calculateSupplierPurchaseLine(params: {
   lineTotalCents: number;
   vatRateBps: number;
   recargoRateBps: number;
+  calculatedVatCents: number;
+  calculatedRecargoCents: number;
+  calculatedLineTotalCents: number;
+  reconciliationVarianceCents: number;
 } {
   const qty = assertSafePositiveInt(params.quantity, 'quantity');
   const unitCost = assertSafeNonNegativeInt(params.unitCostCents, 'unitCostCents');
   const vatBps = assertValidRateBps(params.vatRateBps, 'vatRateBps');
-  const recBps = params.recargoApplicable
-    ? assertValidRateBps(params.recargoRateBps ?? 0, 'recargoRateBps')
-    : 0;
 
-  const baseBig = BigInt(unitCost) * BigInt(qty);
-  const vatBig = roundDivHalfUp(baseBig * BigInt(vatBps), BPS_SCALE);
-  const recBig = recBps > 0 ? roundDivHalfUp(baseBig * BigInt(recBps), BPS_SCALE) : 0n;
-  const totalBig = baseBig + vatBig + recBig;
+  let recBps = 0;
+  if (params.recargoApplicable) {
+    if (params.recargoRateBps === null || params.recargoRateBps === undefined) {
+      throw new TaxCalculationError(
+        'Recargo de equivalencia rate is required when recargo applies to a supplier line.',
+        'RECARGO_RATE_REQUIRED'
+      );
+    }
+    recBps = assertValidRateBps(params.recargoRateBps, 'recargoRateBps');
+    if (recBps <= 0) {
+      throw new TaxCalculationError(
+        'Recargo de equivalencia rate must be greater than 0% when recargo applies.',
+        'RECARGO_RATE_REQUIRED'
+      );
+    }
+  } else {
+    if (
+      params.recargoRateBps !== undefined &&
+      params.recargoRateBps !== null &&
+      params.recargoRateBps !== 0
+    ) {
+      throw new TaxCalculationError(
+        'Recargo rate must be 0 or omitted when recargo de equivalencia does not apply.',
+        'RECARGO_RATE_NOT_APPLICABLE'
+      );
+    }
+    if (
+      params.printedRecargoCents !== undefined &&
+      params.printedRecargoCents !== null &&
+      params.printedRecargoCents !== 0
+    ) {
+      throw new TaxCalculationError(
+        'Printed recargo amount must be 0 when recargo de equivalencia does not apply.',
+        'RECARGO_AMOUNT_NOT_APPLICABLE'
+      );
+    }
+    recBps = 0;
+  }
+
+  const calcBaseBig = BigInt(unitCost) * BigInt(qty);
+  const calcBase = bigIntToSafeNumber(calcBaseBig, 'taxableBaseCents');
+
+  const taxableBaseCents =
+    params.printedTaxableBaseCents !== undefined && params.printedTaxableBaseCents !== null
+      ? assertSafeNonNegativeInt(params.printedTaxableBaseCents, 'printedTaxableBaseCents')
+      : calcBase;
+
+  if (Math.abs(taxableBaseCents - calcBase) > SUPPLIER_RECONCILIATION_TOLERANCE_CENTS) {
+    throw new TaxCalculationError(
+      `Printed taxable base (${taxableBaseCents}c) differs from quantity × unit cost (${calcBase}c) by more than €0.02.`,
+      'SUPPLIER_INVOICE_RECONCILIATION_MISMATCH'
+    );
+  }
+
+  const baseForTaxBig = BigInt(taxableBaseCents);
+  const calcVatBig = roundDivHalfUp(baseForTaxBig * BigInt(vatBps), BPS_SCALE);
+  const calcRecBig = recBps > 0 ? roundDivHalfUp(baseForTaxBig * BigInt(recBps), BPS_SCALE) : 0n;
+  const calcTotalBig = baseForTaxBig + calcVatBig + calcRecBig;
+
+  const calculatedVatCents = bigIntToSafeNumber(calcVatBig, 'calculatedVatCents');
+  const calculatedRecargoCents = bigIntToSafeNumber(calcRecBig, 'calculatedRecargoCents');
+  const calculatedLineTotalCents = bigIntToSafeNumber(calcTotalBig, 'calculatedLineTotalCents');
+
+  const vatCents =
+    params.printedVatCents !== undefined && params.printedVatCents !== null
+      ? assertSafeNonNegativeInt(params.printedVatCents, 'printedVatCents')
+      : calculatedVatCents;
+
+  const recargoCents =
+    params.recargoApplicable &&
+    params.printedRecargoCents !== undefined &&
+    params.printedRecargoCents !== null
+      ? assertSafeNonNegativeInt(params.printedRecargoCents, 'printedRecargoCents')
+      : calculatedRecargoCents;
+
+  if (Math.abs(vatCents - calculatedVatCents) > SUPPLIER_RECONCILIATION_TOLERANCE_CENTS) {
+    throw new TaxCalculationError(
+      `Printed VAT (${vatCents}c) differs from calculated VAT (${calculatedVatCents}c) by more than the €0.02 rounding tolerance.`,
+      'SUPPLIER_INVOICE_RECONCILIATION_MISMATCH'
+    );
+  }
+
+  if (Math.abs(recargoCents - calculatedRecargoCents) > SUPPLIER_RECONCILIATION_TOLERANCE_CENTS) {
+    throw new TaxCalculationError(
+      `Printed recargo (${recargoCents}c) differs from calculated recargo (${calculatedRecargoCents}c) by more than the €0.02 rounding tolerance.`,
+      'SUPPLIER_INVOICE_RECONCILIATION_MISMATCH'
+    );
+  }
+
+  const summedTotal = taxableBaseCents + vatCents + recargoCents;
+  const lineTotalCents =
+    params.printedLineTotalCents !== undefined && params.printedLineTotalCents !== null
+      ? assertSafeNonNegativeInt(params.printedLineTotalCents, 'printedLineTotalCents')
+      : summedTotal;
+
+  if (lineTotalCents !== summedTotal) {
+    throw new TaxCalculationError(
+      `Printed line total (${lineTotalCents}c) must equal taxable base + VAT + recargo (${summedTotal}c).`,
+      'SUPPLIER_INVOICE_TOTAL_MISMATCH'
+    );
+  }
+
+  if (
+    Math.abs(lineTotalCents - calculatedLineTotalCents) >
+    SUPPLIER_RECONCILIATION_TOLERANCE_CENTS * 2
+  ) {
+    throw new TaxCalculationError(
+      `Printed line total (${lineTotalCents}c) differs too widely from calculated total (${calculatedLineTotalCents}c).`,
+      'SUPPLIER_INVOICE_RECONCILIATION_MISMATCH'
+    );
+  }
 
   return {
-    taxableBaseCents: bigIntToSafeNumber(baseBig, 'taxableBaseCents'),
-    vatCents: bigIntToSafeNumber(vatBig, 'vatCents'),
-    recargoCents: bigIntToSafeNumber(recBig, 'recargoCents'),
-    lineTotalCents: bigIntToSafeNumber(totalBig, 'lineTotalCents'),
+    taxableBaseCents,
+    vatCents,
+    recargoCents,
+    lineTotalCents,
     vatRateBps: vatBps,
     recargoRateBps: recBps,
+    calculatedVatCents,
+    calculatedRecargoCents,
+    calculatedLineTotalCents,
+    reconciliationVarianceCents: lineTotalCents - calculatedLineTotalCents,
   };
+}
+
+/**
+ * Validates that an offline-captured SaleTaxSnapshot is structurally sound and reconciles
+ * with the offline cash sale's total and line count, WITHOUT recalculating using current server rates.
+ */
+export function validateOfflineSaleTaxSnapshot(params: {
+  snapshot: unknown;
+  expectedTotalCents: number;
+  expectedLineCount: number;
+}): SaleTaxSnapshot {
+  const snap = params.snapshot as Partial<SaleTaxSnapshot> | null | undefined;
+  if (!snap || typeof snap !== 'object' || snap.schemaVersion !== 'es-vat-v1') {
+    throw new TaxCalculationError(
+      'Offline tax snapshot must use schemaVersion "es-vat-v1".',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (!Array.isArray(snap.lines) || snap.lines.length !== params.expectedLineCount) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot line count does not match the offline cash sale items.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (
+    !Number.isSafeInteger(snap.totalPayableCents) ||
+    snap.totalPayableCents !== params.expectedTotalCents
+  ) {
+    throw new TaxCalculationError(
+      `Offline tax snapshot total (${snap.totalPayableCents}) does not reconcile with offline cash sale total (${params.expectedTotalCents}).`,
+      'OFFLINE_TAX_SNAPSHOT_TOTAL_MISMATCH'
+    );
+  }
+  if (
+    !Number.isSafeInteger(snap.taxableBaseCents) ||
+    !Number.isSafeInteger(snap.totalVatCents) ||
+    !Number.isSafeInteger(snap.totalRecargoCents) ||
+    (snap.taxableBaseCents ?? 0) + (snap.totalVatCents ?? 0) + (snap.totalRecargoCents ?? 0) !==
+      snap.totalPayableCents
+  ) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot base + VAT + recargo does not equal totalPayableCents.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  return snap as SaleTaxSnapshot;
 }
 
 export function extractSaleTaxSnapshot(sale: Pick<SaleRecord, 'financialBreakdownSnapshot'>): SaleTaxSnapshot | null {
@@ -982,7 +1153,7 @@ export function buildSpanishTaxReport(params: {
     regime: params.regime,
     liveCheckoutTaxEnabled: params.liveCheckoutTaxEnabled,
     statutoryDisclaimer:
-      'Operational tax breakdown for review with a qualified Spanish gestor/tax advisor. RetailFlow POS does not determine total statutory VAT liability under all regimes from sales records alone and does not prepare or submit AEAT Modelo 303, Modelo 309, or Modelo 390.',
+      'Operational tax breakdown for verification against official AEAT / Hacienda guidance (or qualified professional review if chosen). RetailFlow POS does not determine total statutory VAT liability under all regimes from sales records alone and does not prepare or submit AEAT Modelo 303, Modelo 309, or Modelo 390.',
     modeloAutomationEnabled: false,
     summary: {
       salesTaxableBaseCents,

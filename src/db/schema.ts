@@ -1,5 +1,6 @@
 import { relations, sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   boolean,
   check,
   index,
@@ -1049,8 +1050,9 @@ export const shopTaxConfigurations = pgTable(
     check('shop_tax_config_version_positive', sql`${table.configVersion} >= 1`),
     check(
       'shop_tax_unconfirmed_cannot_enable_live',
-      sql`${table.regime} <> 'not_confirmed' OR ${table.liveCheckoutTaxEnabled} = false`
+      sql`${table.regime} <> 'not_confirmed' OR (${table.liveCheckoutTaxEnabled} = false AND ${table.invoicingEnabled} = false AND ${table.verifactuEnabled} = false)`
     ),
+    check('shop_tax_verifactu_phase01_disabled', sql`${table.verifactuEnabled} = false`),
   ]
 );
 
@@ -1165,7 +1167,10 @@ export const invoices = pgTable(
     idempotencyKey: text('idempotency_key'),
     saleId: integer('sale_id').references(() => sales.id, { onDelete: 'restrict' }),
     saleNumberSnapshot: text('sale_number_snapshot').notNull().default(''),
-    originalInvoiceId: integer('original_invoice_id'),
+    originalInvoiceId: integer('original_invoice_id').references(
+      (): AnyPgColumn => invoices.id,
+      { onDelete: 'restrict' }
+    ),
     originalInvoiceNumber: text('original_invoice_number'),
     refundId: integer('refund_id').references(() => refunds.id, { onDelete: 'restrict' }),
     correctionReason: text('correction_reason').notNull().default(''),
@@ -1204,10 +1209,18 @@ export const invoices = pgTable(
     uniqueIndex('invoices_shop_idempotency_uidx')
       .on(table.shopId, table.idempotencyKey)
       .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    uniqueIndex('invoices_shop_sale_full_uidx')
+      .on(table.shopId, table.saleId)
+      .where(sql`${table.invoiceType} = 'full' AND ${table.saleId} IS NOT NULL`),
     index('invoices_shop_date_idx').on(table.shopId, table.invoiceDate),
     index('invoices_sale_idx').on(table.saleId),
     check('invoices_sequence_positive', sql`${table.sequenceNumber} > 0`),
     check('invoices_discount_non_negative', sql`${table.discountCents} >= 0`),
+    check(
+      'invoices_rectificative_requires_original',
+      sql`${table.invoiceType} <> 'rectificative' OR ${table.originalInvoiceId} IS NOT NULL`
+    ),
+    check('invoices_currency_eur', sql`${table.currencyCode} = 'EUR'`),
   ]
 );
 
@@ -1280,10 +1293,14 @@ export const supplierPurchaseItems = pgTable(
     taxableBaseCents: integer('taxable_base_cents').notNull(),
     vatRateBps: integer('vat_rate_bps').notNull(),
     vatCents: integer('vat_cents').notNull(),
-    recargoApplicable: boolean('recargo_applicable').notNull().default(false),
+    recargoApplicable: boolean('recargo_applicable').notNull(),
     recargoRateBps: integer('recargo_rate_bps').notNull().default(0),
     recargoCents: integer('recargo_cents').notNull().default(0),
     lineTotalCents: integer('line_total_cents').notNull(),
+    calculatedVatCents: integer('calculated_vat_cents').notNull().default(0),
+    calculatedRecargoCents: integer('calculated_recargo_cents').notNull().default(0),
+    calculatedLineTotalCents: integer('calculated_line_total_cents').notNull().default(0),
+    reconciliationVarianceCents: integer('reconciliation_variance_cents').notNull().default(0),
   },
   (table) => [
     index('supplier_purchase_items_purchase_idx').on(table.purchaseId),
@@ -1296,6 +1313,18 @@ export const supplierPurchaseItems = pgTable(
     check(
       'supplier_purchase_items_recargo_bps_range',
       sql`${table.recargoRateBps} >= 0 AND ${table.recargoRateBps} <= 10000`
+    ),
+    check(
+      'supplier_purchase_items_recargo_consistency',
+      sql`(${table.recargoApplicable} = false AND ${table.recargoRateBps} = 0 AND ${table.recargoCents} = 0) OR (${table.recargoApplicable} = true AND ${table.recargoRateBps} > 0)`
+    ),
+    check(
+      'supplier_purchase_items_total_reconciles',
+      sql`${table.lineTotalCents} = ${table.taxableBaseCents} + ${table.vatCents} + ${table.recargoCents}`
+    ),
+    check(
+      'supplier_purchase_items_variance_bounded',
+      sql`abs(${table.reconciliationVarianceCents}) <= 4`
     ),
   ]
 );

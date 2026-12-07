@@ -15,6 +15,7 @@ import {
 import { ensureShopBootstrap } from './repositories.ts';
 import { DomainConflictError, mapFullProduct } from './inventory-repositories.ts';
 import { calculateCartTotals } from '../shared/money.ts';
+import { TaxCalculationError, validateOfflineSaleTaxSnapshot } from '../shared/tax-engine.ts';
 import type {
   SaleItemRecord,
   SalePaymentRecord,
@@ -431,6 +432,22 @@ export async function syncOfflineCashSale(
       }
     }
 
+    let validatedTaxSnapshot: import('../shared/tax-types.ts').SaleTaxSnapshot | null = null;
+    if (input.taxSnapshot) {
+      try {
+        validatedTaxSnapshot = validateOfflineSaleTaxSnapshot({
+          snapshot: input.taxSnapshot,
+          expectedTotalCents: totals.totalCents,
+          expectedLineCount: input.items.length,
+        });
+      } catch (err) {
+        if (err instanceof TaxCalculationError) {
+          throw new DomainConflictError(err.message, err.code, 400);
+        }
+        throw err;
+      }
+    }
+
     const now = new Date();
     const occurredAt = Number.isNaN(Date.parse(input.occurredAt))
       ? now
@@ -450,7 +467,9 @@ export async function syncOfflineCashSale(
         cashierNameSnapshot: actor.displayName,
         status: 'completed',
         currencyCode: 'EUR',
-        subtotalCents: totals.subtotalCents,
+        subtotalCents: validatedTaxSnapshot
+          ? validatedTaxSnapshot.taxableBaseCents
+          : totals.subtotalCents,
         totalCents: totals.totalCents,
         paidCents: totals.totalCents,
         paymentMethod: 'cash',
@@ -458,8 +477,8 @@ export async function syncOfflineCashSale(
         changeDueCents,
         externalCardReference: '',
         cancellationReason: '',
-        financialBreakdownSnapshot: input.taxSnapshot
-          ? (input.taxSnapshot as unknown as typeof sales.$inferInsert.financialBreakdownSnapshot)
+        financialBreakdownSnapshot: validatedTaxSnapshot
+          ? (validatedTaxSnapshot as unknown as typeof sales.$inferInsert.financialBreakdownSnapshot)
           : null,
         fiscalMetadata: null,
         originDeviceId: input.deviceId || actor.deviceId,
@@ -612,8 +631,8 @@ export async function syncOfflineCashSale(
       changeDueCents: numberedSale.changeDueCents ?? null,
       externalCardReference: null,
       cancellationReason: '',
-      financialBreakdownSnapshot: null,
-      fiscalMetadata: null,
+      financialBreakdownSnapshot: numberedSale.financialBreakdownSnapshot ?? null,
+      fiscalMetadata: numberedSale.fiscalMetadata ?? null,
       occurredAt: numberedSale.occurredAt.toISOString(),
       completedAt: numberedSale.completedAt ? numberedSale.completedAt.toISOString() : null,
       cancelledAt: null,
@@ -636,7 +655,7 @@ export async function syncOfflineCashSale(
         quantity: r.quantity,
         unitPriceCents: r.unitPriceCents,
         lineTotalCents: r.lineTotalCents,
-        taxAllocationSnapshot: null,
+        taxAllocationSnapshot: r.taxAllocationSnapshot ?? null,
       })),
       payments: [
         {

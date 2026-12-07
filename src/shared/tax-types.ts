@@ -41,6 +41,9 @@ export type SupplierPurchasePaymentStatus = 'unpaid' | 'partial' | 'paid';
 export type InvoiceType = 'full' | 'rectificative';
 export type InvoiceStatus = 'draft' | 'issued';
 
+/** Maximum accepted rounding variance between printed Spanish supplier invoice amounts and calculated values (€0.02). */
+export const SUPPLIER_RECONCILIATION_TOLERANCE_CENTS = 2;
+
 export type TaxHistoryChangeType =
   | 'regime_config'
   | 'category_tax'
@@ -336,6 +339,10 @@ export interface SupplierPurchaseLineRecord {
   recargoRateBps: number;
   recargoCents: number;
   lineTotalCents: number;
+  calculatedVatCents: number;
+  calculatedRecargoCents: number;
+  calculatedLineTotalCents: number;
+  reconciliationVarianceCents: number;
 }
 
 /**

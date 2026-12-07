@@ -78,7 +78,10 @@ export function InvoiceModal({ sale, onClose }: InvoiceModalProps) {
     taxConfig.regime !== 'not_confirmed' &&
     taxConfig.invoicingEnabled &&
     taxConfig.sellerLegalName.trim().length > 0 &&
-    taxConfig.sellerTaxId.trim().length > 0;
+    taxConfig.sellerTaxId.trim().length > 0 &&
+    taxConfig.sellerAddressLine.trim().length > 0 &&
+    taxConfig.sellerCity.trim().length > 0 &&
+    taxConfig.sellerPostalCode.trim().length > 0;
 
   const handleIssueInvoice = async (event: FormEvent) => {
     event.preventDefault();
@@ -188,8 +191,8 @@ export function InvoiceModal({ sale, onClose }: InvoiceModalProps) {
               </p>
               <p>
                 {locale === 'es'
-                  ? 'Para emitir facturas reales, el propietario debe confirmar el régimen de IVA español, activar la facturación y completar el nombre legal y NIF del vendedor en Ajustes → Fiscalidad.'
-                  : 'Before issuing live full invoices, the OWNER must confirm the Spanish VAT regime, enable invoicing, and complete Seller Legal Name & NIF in Settings → Tax.'}
+                  ? 'Para emitir facturas reales, el propietario debe confirmar el régimen de IVA español, activar la facturación y completar los datos fiscales del vendedor (nombre legal, NIF, domicilio, ciudad y código postal) en Ajustes → Fiscalidad.'
+                  : 'Before issuing live full invoices, the OWNER must confirm the Spanish VAT regime, enable invoicing, and complete all seller fiscal details (legal name, NIF, street address, city, and postal code) in Settings → Tax.'}
               </p>
             </div>
           </div>

@@ -263,22 +263,26 @@ export const csvImportSchema = z.object({
   updateExistingBySku: z.boolean().default(false),
 });
 
-export const saleLineInputSchema = z.object({
-  productId: z.number().int().positive(),
-  variationId: z.number().int().positive().nullable().optional(),
-  quantity: z.number().int().min(1).max(10_000),
-});
+export const saleLineInputSchema = z
+  .object({
+    productId: z.number().int().positive(),
+    variationId: z.number().int().positive().nullable().optional(),
+    quantity: z.number().int().min(1).max(10_000),
+  })
+  .strict();
 
-export const createSaleDraftSchema = z.object({
-  clientSaleUuid: z
-    .string()
-    .trim()
-    .min(8, 'clientSaleUuid must be at least 8 characters')
-    .max(80)
-    .regex(/^[a-zA-Z0-9_-]+$/, 'clientSaleUuid contains invalid characters'),
-  terminalId: z.number().int().positive().nullable().optional(),
-  items: z.array(saleLineInputSchema).min(1, 'Cart must contain at least one item').max(200),
-});
+export const createSaleDraftSchema = z
+  .object({
+    clientSaleUuid: z
+      .string()
+      .trim()
+      .min(8, 'clientSaleUuid must be at least 8 characters')
+      .max(80)
+      .regex(/^[a-zA-Z0-9_-]+$/, 'clientSaleUuid contains invalid characters'),
+    terminalId: z.number().int().positive().nullable().optional(),
+    items: z.array(saleLineInputSchema).min(1, 'Cart must contain at least one item').max(200),
+  })
+  .strict();
 
 export const addSalePaymentSchema = z
   .object({
@@ -694,10 +698,53 @@ export const createSupplierPurchaseSchema = z
             quantity: z.number().int().min(1).max(100_000),
             unitCostCents: z.number().int().min(0).max(100_000_000),
             vatRateBps: z.number().int().min(0).max(10000),
-            recargoApplicable: z.boolean().default(false),
-            recargoRateBps: z.number().int().min(0).max(10000).optional().default(0),
+            recargoApplicable: z.boolean(),
+            recargoRateBps: z.number().int().min(0).max(10000).nullable().optional(),
+            printedTaxableBaseCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
+            printedVatCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
+            printedRecargoCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
+            printedLineTotalCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
           })
           .strict()
+          .superRefine((line, ctx) => {
+            if (line.recargoApplicable) {
+              if (
+                line.recargoRateBps === undefined ||
+                line.recargoRateBps === null ||
+                line.recargoRateBps <= 0
+              ) {
+                ctx.addIssue({
+                  code: z.ZodIssueCode.custom,
+                  message:
+                    'Recargo de equivalencia rate (> 0%) is required when recargo applies to this line.',
+                  path: ['recargoRateBps'],
+                });
+              }
+            } else {
+              if (
+                line.recargoRateBps !== undefined &&
+                line.recargoRateBps !== null &&
+                line.recargoRateBps !== 0
+              ) {
+                ctx.addIssue({
+                  code: z.ZodIssueCode.custom,
+                  message: 'Recargo rate must be 0 or omitted when recargo does not apply.',
+                  path: ['recargoRateBps'],
+                });
+              }
+              if (
+                line.printedRecargoCents !== undefined &&
+                line.printedRecargoCents !== null &&
+                line.printedRecargoCents !== 0
+              ) {
+                ctx.addIssue({
+                  code: z.ZodIssueCode.custom,
+                  message: 'Printed recargo amount must be 0 when recargo does not apply.',
+                  path: ['printedRecargoCents'],
+                });
+              }
+            }
+          })
       )
       .min(1)
       .max(200),
@@ -748,7 +795,23 @@ export const issueFullInvoiceSchema = z
       .max(200)
       .optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.saleId && data.cartDiscountCents > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Cannot apply an ad-hoc cartDiscountCents when invoicing an existing completed sale.',
+        path: ['cartDiscountCents'],
+      });
+    }
+    if (data.saleId && data.lines && data.lines.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Provide either saleId or explicit invoice lines, not both.',
+        path: ['lines'],
+      });
+    }
+  });
 
 export const issueRectificativeInvoiceSchema = z
   .object({
