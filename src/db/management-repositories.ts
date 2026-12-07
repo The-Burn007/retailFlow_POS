@@ -27,6 +27,7 @@ import {
   computeExpectedClosingCashCents,
 } from '../shared/reporting.ts';
 import {
+  calculateProportionalRefundLineCents,
   calculateRefundTaxFromSaleSnapshot,
   extractSaleTaxSnapshot,
 } from '../shared/tax-engine.ts';
@@ -434,10 +435,15 @@ export async function createSaleRefund(
         : [];
 
     const refundedQtyBySaleItem = new Map<number, number>();
+    const refundedCentsBySaleItem = new Map<number, number>();
     for (const ri of existingRefundItems) {
       refundedQtyBySaleItem.set(
         ri.saleItemId,
         (refundedQtyBySaleItem.get(ri.saleItemId) ?? 0) + ri.quantity
+      );
+      refundedCentsBySaleItem.set(
+        ri.saleItemId,
+        (refundedCentsBySaleItem.get(ri.saleItemId) ?? 0) + ri.lineRefundCents
       );
     }
 
@@ -498,7 +504,13 @@ export async function createSaleRefund(
           409
         );
       }
-      const lineRefundCents = saleItem.unitPriceCents * qty;
+      const lineRefundCents = calculateProportionalRefundLineCents({
+        originalLineTotalCents: saleItem.lineTotalCents,
+        originalQuantity: saleItem.quantity,
+        alreadyRefundedLineCents: refundedCentsBySaleItem.get(saleItemId) ?? 0,
+        remainingQuantity: remainingQty,
+        refundQuantity: qty,
+      });
       totalRefundCents += lineRefundCents;
       validatedLines.push({
         saleItemId,

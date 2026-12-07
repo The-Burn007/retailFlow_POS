@@ -503,7 +503,7 @@ export async function syncOfflineCashSale(
       .values(
         input.items.map((line, idx) => {
           const prod = productMap.get(line.productId)!;
-          const origLineTax = input.taxSnapshot?.lines[idx] ?? null;
+          const origLineTax = validatedTaxSnapshot?.lines[idx] ?? null;
           return {
             saleId: numberedSale.id,
             productId: prod.id,

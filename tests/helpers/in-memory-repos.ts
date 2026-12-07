@@ -9,6 +9,7 @@ import {
 } from '../../src/shared/reporting.ts';
 import {
   buildSpanishTaxReport,
+  calculateProportionalRefundLineCents,
   calculateRefundTaxFromSaleSnapshot,
   calculateSaleTax,
   calculateSupplierPurchaseLine,
@@ -2680,11 +2681,16 @@ export function createInMemoryRepos(): {
         }
 
         const refundedQtyBySaleItem = new Map<number, number>();
+        const refundedCentsBySaleItem = new Map<number, number>();
         for (const ref of existingRefunds) {
           for (const ri of ref.items) {
             refundedQtyBySaleItem.set(
               ri.saleItemId,
               (refundedQtyBySaleItem.get(ri.saleItemId) ?? 0) + ri.quantity
+            );
+            refundedCentsBySaleItem.set(
+              ri.saleItemId,
+              (refundedCentsBySaleItem.get(ri.saleItemId) ?? 0) + ri.lineRefundCents
             );
           }
         }
@@ -2718,7 +2724,13 @@ export function createInMemoryRepos(): {
               409
             );
           }
-          const lineRefundCents = saleItem.unitPriceCents * qty;
+          const lineRefundCents = calculateProportionalRefundLineCents({
+            originalLineTotalCents: saleItem.lineTotalCents,
+            originalQuantity: saleItem.quantity,
+            alreadyRefundedLineCents: refundedCentsBySaleItem.get(saleItemId) ?? 0,
+            remainingQuantity: remaining,
+            refundQuantity: qty,
+          });
           totalRefundCents += lineRefundCents;
           refundItemsOut.push({
             id: nextRefundItemId++,

@@ -562,6 +562,34 @@ export function calculateSaleTax(input: SaleTaxCalculationInput): SaleTaxSnapsho
 }
 
 /**
+ * Computes exact proportional line refund cents from the original payable line total
+ * (`saleItem.lineTotalCents`) using BigInt half-away-from-zero rounding, with remainder
+ * absorption on the final remaining units so sequential partial refunds sum exactly to
+ * the original payable total (preserving VAT-exclusive gross totals and discounts).
+ */
+export function calculateProportionalRefundLineCents(params: {
+  originalLineTotalCents: number;
+  originalQuantity: number;
+  alreadyRefundedLineCents: number;
+  remainingQuantity: number;
+  refundQuantity: number;
+}): number {
+  const origTotal = assertSafeNonNegativeInt(params.originalLineTotalCents, 'originalLineTotalCents');
+  const origQty = assertSafePositiveInt(params.originalQuantity, 'originalQuantity');
+  const alreadyRefunded = assertSafeNonNegativeInt(
+    params.alreadyRefundedLineCents,
+    'alreadyRefundedLineCents'
+  );
+  const remainingQty = assertSafePositiveInt(params.remainingQuantity, 'remainingQuantity');
+  const refundQty = assertSafePositiveInt(params.refundQuantity, 'refundQuantity');
+
+  if (refundQty >= remainingQty) {
+    return Math.max(0, origTotal - alreadyRefunded);
+  }
+  return Number(roundDivHalfUp(BigInt(origTotal) * BigInt(refundQty), BigInt(origQty)));
+}
+
+/**
  * Calculates proportional tax reversal for a full or partial refund using the
  * original sale's immutable tax snapshot (never re-reading current rates!).
  */
@@ -593,9 +621,15 @@ export function calculateRefundTaxFromSaleSnapshot(params: {
     const ratioDen = BigInt(origLine.quantity);
 
     const lineTotal = Number(roundDivHalfUp(BigInt(origLine.totalLineCents) * ratioNum, ratioDen));
-    const lineRecargo = Number(roundDivHalfUp(BigInt(origLine.recargoCents) * ratioNum, ratioDen));
-    const lineBase = Number(roundDivHalfUp(BigInt(origLine.taxableBaseCents) * ratioNum, ratioDen));
-    const lineVat = Math.max(0, lineTotal - lineBase - lineRecargo);
+    const lineRecargo = Math.min(
+      lineTotal,
+      Number(roundDivHalfUp(BigInt(origLine.recargoCents) * ratioNum, ratioDen))
+    );
+    const rawLineBase = Number(
+      roundDivHalfUp(BigInt(origLine.taxableBaseCents) * ratioNum, ratioDen)
+    );
+    const lineBase = Math.min(rawLineBase, Math.max(0, lineTotal - lineRecargo));
+    const lineVat = lineTotal - lineBase - lineRecargo;
 
     const key = `${origLine.taxTreatment}:${origLine.vatRateBps}:${origLine.recargoRateBps}`;
     const existing = bucketMap.get(key);

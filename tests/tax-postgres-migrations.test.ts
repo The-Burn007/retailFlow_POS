@@ -526,4 +526,62 @@ describe('Real PostgreSQL (PGlite) execution of Phase 01 & Phase 01A migrations'
       await db.close();
     }
   }, 20000);
+
+  it('matches src/db/schema.ts table and column definitions across all Phase 01 / 01A tables and supports Drizzle ORM queries', async () => {
+    const { drizzle } = await import('drizzle-orm/pglite');
+    const schema = await import('../src/db/schema.ts');
+    const { getTableConfig } = await import('drizzle-orm/pg-core');
+
+    const db = await createSeededPrePhase01Db();
+    try {
+      await db.exec(migration0001Sql);
+      await db.exec(migration0002Sql);
+
+      // Verify every column declared in src/db/schema.ts for the 7 Phase 01 tables exists in migrated PostgreSQL
+      const phase01Tables = [
+        schema.shopTaxConfigurations,
+        schema.taxConfigurationHistory,
+        schema.productTaxOverrides,
+        schema.invoiceSequences,
+        schema.invoices,
+        schema.supplierPurchases,
+        schema.supplierPurchaseItems,
+      ];
+
+      for (const tbl of phase01Tables) {
+        const cfg = getTableConfig(tbl);
+        const colRes = await db.query<{ column_name: string }>(
+          `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+          [cfg.name]
+        );
+        const actualCols = new Set(colRes.rows.map((r) => r.column_name));
+        for (const col of cfg.columns) {
+          expect(
+            actualCols.has(col.name),
+            `Expected column ${cfg.name}.${col.name} from src/db/schema.ts to exist after migrations 0001+0002`
+          ).toBe(true);
+        }
+      }
+
+      // Verify Drizzle ORM queries execute cleanly against migrated PostgreSQL tables
+      const orm = drizzle(db, { schema });
+      const [insertedCfg] = await orm
+        .insert(schema.shopTaxConfigurations)
+        .values({ shopId: 1 })
+        .returning();
+      expect(insertedCfg.regime).toBe('not_confirmed');
+      expect(insertedCfg.liveCheckoutTaxEnabled).toBe(false);
+      expect(insertedCfg.invoicingEnabled).toBe(false);
+      expect(insertedCfg.verifactuEnabled).toBe(false);
+
+      // Verify PL/pgSQL trigger exists in pg_trigger (which drizzle-kit push alone would NOT create)
+      const trigRes = await db.query<{ tgname: string }>(
+        `SELECT tgname FROM pg_trigger WHERE tgname = 'invoices_prevent_mutation_trigger' AND NOT tgisinternal`
+      );
+      expect(trigRes.rows).toHaveLength(1);
+    } finally {
+      await db.close();
+    }
+  }, 20000);
 });
+

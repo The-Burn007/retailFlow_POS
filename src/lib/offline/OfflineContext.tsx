@@ -43,6 +43,8 @@ export interface RecordOfflineCashSaleInput {
     product: ProductRecord;
     quantity: number;
   }>;
+  taxConfigVersion?: number | null;
+  taxSnapshot?: import('../../shared/tax-types.ts').SaleTaxSnapshot | null;
 }
 
 interface OfflineContextValue {
@@ -293,6 +295,8 @@ export function OfflineProvider({
         conflictWarning: null,
         lastError: null,
         integritySeal: null,
+        taxConfigVersion: input.taxConfigVersion ?? null,
+        taxSnapshot: input.taxSnapshot ?? null,
         syncedAt: null,
         createdAt: now,
         updatedAt: now,
@@ -345,6 +349,8 @@ export function OfflineProvider({
           paymentMethod: 'cash',
           cashTenderedCents: sealedSale.cashTenderedCents,
           occurredAt: sealedSale.occurredAt,
+          taxConfigVersion: sealedSale.taxConfigVersion ?? null,
+          taxSnapshot: sealedSale.taxSnapshot ?? null,
           items: snapshots.map((i) => ({
             productId: i.productId,
             variationId: i.variationId ?? null,
