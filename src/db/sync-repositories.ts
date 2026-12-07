@@ -439,6 +439,11 @@ export async function syncOfflineCashSale(
           snapshot: input.taxSnapshot,
           expectedTotalCents: totals.totalCents,
           expectedLineCount: input.items.length,
+          expectedTaxConfigVersion: input.taxConfigVersion ?? null,
+          expectedItems: input.items.map((line) => ({
+            productId: line.productId,
+            quantity: line.quantity,
+          })),
         });
       } catch (err) {
         if (err instanceof TaxCalculationError) {

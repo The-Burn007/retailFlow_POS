@@ -434,9 +434,13 @@ export async function createSaleRefund(
             .where(inArray(refundItems.refundId, existingRefundIds))
         : [];
 
+    const sortedExistingRefundItems = [...existingRefundItems].sort(
+      (a, b) => a.refundId - b.refundId || a.id - b.id
+    );
     const refundedQtyBySaleItem = new Map<number, number>();
     const refundedCentsBySaleItem = new Map<number, number>();
-    for (const ri of existingRefundItems) {
+    const priorRefundQtysBySaleItem = new Map<number, number[]>();
+    for (const ri of sortedExistingRefundItems) {
       refundedQtyBySaleItem.set(
         ri.saleItemId,
         (refundedQtyBySaleItem.get(ri.saleItemId) ?? 0) + ri.quantity
@@ -445,6 +449,9 @@ export async function createSaleRefund(
         ri.saleItemId,
         (refundedCentsBySaleItem.get(ri.saleItemId) ?? 0) + ri.lineRefundCents
       );
+      const list = priorRefundQtysBySaleItem.get(ri.saleItemId) ?? [];
+      list.push(ri.quantity);
+      priorRefundQtysBySaleItem.set(ri.saleItemId, list);
     }
 
     const alreadyRefundedCents = existingRefunds.reduce((sum, r) => sum + r.amountCents, 0);
@@ -571,6 +578,7 @@ export async function createSaleRefund(
 
     // Compute immutable proportional tax reversal snapshot ONLY if original sale has a Spanish VAT snapshot
     const originalSaleTaxSnapshot = extractSaleTaxSnapshot(sale);
+    const saleItemIndexById = new Map(sale.items.map((item, idx) => [item.id, idx]));
     const refundFiscalMetadata = originalSaleTaxSnapshot
       ? (calculateRefundTaxFromSaleSnapshot({
           originalSaleId: sale.id,
@@ -578,6 +586,8 @@ export async function createSaleRefund(
           refundLines: validatedLines.map((line) => ({
             productId: line.productId,
             quantity: line.quantity,
+            saleItemIndex: saleItemIndexById.get(line.saleItemId),
+            priorRefundQuantities: priorRefundQtysBySaleItem.get(line.saleItemId) ?? [],
           })),
         }) as unknown as Record<string, unknown>)
       : null;

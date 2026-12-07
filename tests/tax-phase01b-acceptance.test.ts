@@ -807,6 +807,351 @@ describe('Phase 01B — Area 2: Calculation acceptance tests', () => {
     });
     expect(refetchedSale.json().financialBreakdownSnapshot.totalVatCents).toBe(420);
   });
+
+  it('reconciles multi-step sequential partial refunds on discounted, fractional, and recargo lines to the exact cent and rejects over-quantity refunds', async () => {
+    // 1. Discounted 3-unit VAT-inclusive line: 3 × 350c - 50c discount = 1000c (21% VAT => 826c base + 174c VAT)
+    const discountedSale = calculateSaleTax({
+      regime: 'general_vat',
+      taxConfigVersion: 2,
+      priceInputMode: 'vat_inclusive',
+      lines: [
+        {
+          productId: 101,
+          quantity: 3,
+          unitPriceCents: 350,
+          lineDiscountCents: 50,
+          classification: {
+            productId: 101,
+            source: 'category',
+            verified: true,
+            taxTreatment: 'standard',
+            vatRateBps: 2100,
+            recargoRateBps: 520,
+            effectiveFrom: null,
+            effectiveTo: null,
+            categoryId: 1,
+            categoryName: 'Household and Cleaning Products',
+            overrideId: null,
+            rejectionReason: null,
+          },
+        },
+      ],
+    });
+    expect(discountedSale.totalPayableCents).toBe(1000);
+    expect(discountedSale.taxableBaseCents).toBe(826);
+    expect(discountedSale.totalVatCents).toBe(174);
+
+    // Replay [1, 1, 1] and [2, 1] sequential partial refunds
+    for (const sequence of [
+      [1, 1, 1],
+      [2, 1],
+    ]) {
+      const prior: number[] = [];
+      let sumTotal = 0;
+      let sumBase = 0;
+      let sumVat = 0;
+      let sumRecargo = 0;
+
+      for (const qty of sequence) {
+        const step = calculateRefundTaxFromSaleSnapshot({
+          originalSaleId: 77,
+          originalSnapshot: discountedSale,
+          refundLines: [{ productId: 101, saleItemIndex: 0, quantity: qty, priorRefundQuantities: [...prior] }],
+        });
+        expect(step.taxableBaseCents).toBeGreaterThanOrEqual(0);
+        expect(step.totalVatCents).toBeGreaterThanOrEqual(0);
+        expect(step.totalRecargoCents).toBeGreaterThanOrEqual(0);
+        expect(step.taxableBaseCents + step.totalVatCents + step.totalRecargoCents).toBe(step.totalRefundCents);
+        sumTotal += step.totalRefundCents;
+        sumBase += step.taxableBaseCents;
+        sumVat += step.totalVatCents;
+        sumRecargo += step.totalRecargoCents;
+        prior.push(qty);
+      }
+
+      expect(sumTotal).toBe(discountedSale.totalPayableCents);
+      expect(sumBase).toBe(discountedSale.taxableBaseCents);
+      expect(sumVat).toBe(discountedSale.totalVatCents);
+      expect(sumRecargo).toBe(discountedSale.totalRecargoCents);
+
+      // Exceeding remaining quantity must throw
+      expect(() =>
+        calculateRefundTaxFromSaleSnapshot({
+          originalSaleId: 77,
+          originalSnapshot: discountedSale,
+          refundLines: [{ productId: 101, saleItemIndex: 0, quantity: 1, priorRefundQuantities: prior }],
+        })
+      ).toThrow(/exceeds/i);
+    }
+
+    // 2. 7-unit fractional basket with cart discount + recargo -> 7 sequential 1-unit refunds reconcile exactly
+    const fractionalRecargoSale = calculateSaleTax({
+      regime: 'general_vat',
+      taxConfigVersion: 2,
+      priceInputMode: 'vat_exclusive',
+      includeRecargoOnSale: true,
+      cartDiscountCents: 13,
+      lines: [
+        {
+          productId: 202,
+          quantity: 7,
+          unitPriceCents: 143,
+          lineDiscountCents: 5,
+          classification: {
+            productId: 202,
+            source: 'category',
+            verified: true,
+            taxTreatment: 'reduced',
+            vatRateBps: 1000,
+            recargoRateBps: 140,
+            effectiveFrom: null,
+            effectiveTo: null,
+            categoryId: 2,
+            categoryName: 'Packaged Food',
+            overrideId: null,
+            rejectionReason: null,
+          },
+        },
+      ],
+    });
+    const priorSeven: number[] = [];
+    let sevenTotal = 0;
+    let sevenBase = 0;
+    let sevenVat = 0;
+    let sevenRec = 0;
+    for (let i = 0; i < 7; i += 1) {
+      const step = calculateRefundTaxFromSaleSnapshot({
+        originalSaleId: 88,
+        originalSnapshot: fractionalRecargoSale,
+        refundLines: [{ productId: 202, saleItemIndex: 0, quantity: 1, priorRefundQuantities: [...priorSeven] }],
+      });
+      expect(step.taxableBaseCents).toBeGreaterThanOrEqual(0);
+      expect(step.totalVatCents).toBeGreaterThanOrEqual(0);
+      expect(step.totalRecargoCents).toBeGreaterThanOrEqual(0);
+      expect(step.taxableBaseCents + step.totalVatCents + step.totalRecargoCents).toBe(step.totalRefundCents);
+      sevenTotal += step.totalRefundCents;
+      sevenBase += step.taxableBaseCents;
+      sevenVat += step.totalVatCents;
+      sevenRec += step.totalRecargoCents;
+      priorSeven.push(1);
+    }
+    expect(sevenTotal).toBe(fractionalRecargoSale.totalPayableCents);
+    expect(sevenBase).toBe(fractionalRecargoSale.taxableBaseCents);
+    expect(sevenVat).toBe(fractionalRecargoSale.totalVatCents);
+    expect(sevenRec).toBe(fractionalRecargoSale.totalRecargoCents);
+
+    // 3. Sub-cent fractional guard on calculateProportionalRefundLineCents (2c / 3 units = [1, 1, 0]) & over-qty guard
+    const sc1 = calculateProportionalRefundLineCents({
+      originalLineTotalCents: 2,
+      originalQuantity: 3,
+      alreadyRefundedLineCents: 0,
+      remainingQuantity: 3,
+      refundQuantity: 1,
+    });
+    const sc2 = calculateProportionalRefundLineCents({
+      originalLineTotalCents: 2,
+      originalQuantity: 3,
+      alreadyRefundedLineCents: sc1,
+      remainingQuantity: 2,
+      refundQuantity: 1,
+    });
+    const sc3 = calculateProportionalRefundLineCents({
+      originalLineTotalCents: 2,
+      originalQuantity: 3,
+      alreadyRefundedLineCents: sc1 + sc2,
+      remainingQuantity: 1,
+      refundQuantity: 1,
+    });
+    expect([sc1, sc2, sc3]).toEqual([1, 1, 0]);
+    expect(sc1 + sc2 + sc3).toBe(2);
+    expect(() =>
+      calculateProportionalRefundLineCents({
+        originalLineTotalCents: 1000,
+        originalQuantity: 3,
+        alreadyRefundedLineCents: 666,
+        remainingQuantity: 1,
+        refundQuantity: 2,
+      })
+    ).toThrow(/exceeds remaining/i);
+
+    // 4. End-to-end API 3-step sequential partial refunds on non-divisible VAT-exclusive sale (3 × 275c net = 825c base + 173c VAT = 998c total)
+    const { app, ownerToken, terminalId } = await bootstrapAuditEnv();
+    const seedRes = await app.inject({
+      method: 'POST',
+      url: '/api/tax/categories/seed-defaults',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    const cats = seedRes.json().categories as Array<{ id: number; name: string }>;
+    const householdCat = cats.find((c) => c.name === 'Household and Cleaning Products')!;
+    await app.inject({
+      method: 'PUT',
+      url: `/api/tax/categories/${householdCat.id}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        taxTreatment: 'standard',
+        vatRateBps: 2100,
+        recargoRateBps: 520,
+        taxVerificationStatus: 'verified',
+      },
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/api/tax/config',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        regime: 'general_vat',
+        priceInputMode: 'vat_exclusive',
+        liveCheckoutTaxEnabled: true,
+        invoicingEnabled: false,
+        confirmFutureTransactions: true,
+      },
+    });
+    const prod = await createSyntheticProduct(app, ownerToken, {
+      sku: 'SYN-FRAC-SOAP',
+      name: 'Artisan Black Soap',
+      category: householdCat.name,
+      categoryId: householdCat.id,
+      unitPriceCents: 275, // 3 × 275 = 825 base; 21% VAT = 173; total = 998 (not divisible by 3!)
+    });
+
+    const draftRes = await app.inject({
+      method: 'POST',
+      url: '/api/sales',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        clientSaleUuid: 'seq-partial-refund-sale-001',
+        terminalId,
+        items: [{ productId: prod.id, quantity: 3 }],
+      },
+    });
+    expect(draftRes.statusCode).toBe(201);
+    const sale = draftRes.json().sale;
+    expect(sale.totalCents).toBe(998);
+    expect(sale.financialBreakdownSnapshot.taxableBaseCents).toBe(825);
+    expect(sale.financialBreakdownSnapshot.totalVatCents).toBe(173);
+
+    await app.inject({
+      method: 'POST',
+      url: `/api/sales/${sale.id}/payments`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        idempotencyKey: 'pay-seq-ref-001',
+        method: 'cash',
+        amountCents: 998,
+        cashTenderedCents: 1000,
+      },
+    });
+    const confirmRes = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${sale.id}/confirm`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(confirmRes.statusCode).toBe(200);
+
+    const saleItemId = sale.items[0].id as number;
+
+    // Refund #1 (1 of 3)
+    const ref1Res = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${sale.id}/refunds`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        idempotencyKey: 'seq-ref-step-1',
+        refundMethod: 'cash',
+        reason: 'Partial return 1 of 3',
+        restockItems: true,
+        items: [{ saleItemId, quantity: 1 }],
+      },
+    });
+    expect(ref1Res.statusCode).toBe(201);
+    const ref1 = ref1Res.json().refund;
+    expect(ref1.refundType).toBe('partial');
+    expect(ref1.amountCents).toBe(ref1.fiscalMetadata.totalRefundCents);
+
+    // Refund #2 (1 of 3)
+    const ref2Res = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${sale.id}/refunds`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        idempotencyKey: 'seq-ref-step-2',
+        refundMethod: 'cash',
+        reason: 'Partial return 2 of 3',
+        restockItems: true,
+        items: [{ saleItemId, quantity: 1 }],
+      },
+    });
+    expect(ref2Res.statusCode).toBe(201);
+    const ref2 = ref2Res.json().refund;
+    expect(ref2.refundType).toBe('partial');
+    expect(ref2.amountCents).toBe(ref2.fiscalMetadata.totalRefundCents);
+
+    // Attempt to refund 2 when only 1 unit remains -> MUST be rejected with 409
+    const overQtyRes = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${sale.id}/refunds`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        idempotencyKey: 'seq-ref-over-qty',
+        refundMethod: 'cash',
+        reason: 'Over-quantity attempt',
+        restockItems: true,
+        items: [{ saleItemId, quantity: 2 }],
+      },
+    });
+    expect(overQtyRes.statusCode).toBe(409);
+    expect(overQtyRes.json().code).toBe('REFUND_QUANTITY_EXCEEDED');
+
+    // Refund #3 (final 1 of 3 -> absorbs remaining cents & promotes to 'full')
+    const ref3Res = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${sale.id}/refunds`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        idempotencyKey: 'seq-ref-step-3',
+        refundMethod: 'cash',
+        reason: 'Final return 3 of 3',
+        restockItems: true,
+        items: [{ saleItemId, quantity: 1 }],
+      },
+    });
+    expect(ref3Res.statusCode).toBe(201);
+    const ref3 = ref3Res.json().refund;
+    expect(ref3.refundType).toBe('full');
+    expect(ref3.amountCents).toBe(ref3.fiscalMetadata.totalRefundCents);
+
+    // 4th refund attempt after full refund -> MUST be rejected with 409
+    const fourthRes = await app.inject({
+      method: 'POST',
+      url: `/api/sales/${sale.id}/refunds`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        idempotencyKey: 'seq-ref-step-4',
+        refundMethod: 'cash',
+        reason: 'Excess return after full refund',
+        restockItems: true,
+        items: [{ saleItemId, quantity: 1 }],
+      },
+    });
+    expect(fourthRes.statusCode).toBe(409);
+    expect(fourthRes.json().code).toBe('SALE_ALREADY_FULLY_REFUNDED');
+
+    // Cumulative reconciliation across all 3 partial refunds MUST match original sale snapshot to the exact cent
+    const allRefs = [ref1, ref2, ref3];
+    for (const r of allRefs) {
+      expect(
+        r.fiscalMetadata.taxableBaseCents +
+          r.fiscalMetadata.totalVatCents +
+          r.fiscalMetadata.totalRecargoCents
+      ).toBe(r.fiscalMetadata.totalRefundCents);
+      expect(r.amountCents).toBe(r.fiscalMetadata.totalRefundCents);
+    }
+    expect(allRefs.reduce((s, r) => s + r.amountCents, 0)).toBe(998);
+    expect(allRefs.reduce((s, r) => s + r.fiscalMetadata.totalRefundCents, 0)).toBe(998);
+    expect(allRefs.reduce((s, r) => s + r.fiscalMetadata.taxableBaseCents, 0)).toBe(825);
+    expect(allRefs.reduce((s, r) => s + r.fiscalMetadata.totalVatCents, 0)).toBe(173);
+    expect(allRefs.reduce((s, r) => s + r.fiscalMetadata.totalRecargoCents, 0)).toBe(0);
+  });
 });
 
 // =============================================================================
@@ -1474,6 +1819,328 @@ describe('Phase 01B — Area 4: Offline and synchronisation acceptance tests', (
     expect(mismatchRes.statusCode).toBe(400);
 
     await storage.close();
+  });
+
+  it('survives SQLite close/reopen restart, detects local tax snapshot seal tampering, preserves historical offline rates after server rate changes, and rejects version/negative/bucket/line tampering', async () => {
+    const { app, ownerToken, cashierToken, terminalId } = await bootstrapAuditEnv();
+
+    const seedRes = await app.inject({
+      method: 'POST',
+      url: '/api/tax/categories/seed-defaults',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    const cats = seedRes.json().categories as Array<{ id: number; name: string }>;
+    const dryCat = cats.find((c) => c.name === 'Packaged Food')!;
+
+    // Configure Packaged Food at 10% initially
+    await app.inject({
+      method: 'PUT',
+      url: `/api/tax/categories/${dryCat.id}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        taxTreatment: 'reduced',
+        vatRateBps: 1000,
+        recargoRateBps: 140,
+        taxVerificationStatus: 'verified',
+      },
+    });
+
+    const fufu = await createSyntheticProduct(app, ownerToken, {
+      sku: 'SYN-FUFU-2KG',
+      name: 'Plantain Fufu Flour 2kg',
+      category: dryCat.name,
+      categoryId: dryCat.id,
+      unitPriceCents: 1100, // €11.00 VAT-inclusive at 10% => 1000c base + 100c VAT per unit
+      stockQuantity: 15,
+    });
+
+    const offlineSnapshot = calculateSaleTax({
+      regime: 'general_vat',
+      taxConfigVersion: 3,
+      priceInputMode: 'vat_inclusive',
+      calculatedAt: '2026-05-05T09:30:00.000Z',
+      lines: [
+        {
+          productId: fufu.id,
+          quantity: 2,
+          unitPriceCents: 1100,
+          classification: {
+            productId: fufu.id,
+            source: 'category',
+            verified: true,
+            taxTreatment: 'reduced',
+            vatRateBps: 1000,
+            recargoRateBps: 140,
+            effectiveFrom: null,
+            effectiveTo: null,
+            categoryId: dryCat.id,
+            categoryName: dryCat.name,
+            overrideId: null,
+            rejectionReason: null,
+          },
+        },
+      ],
+    });
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'rf-phase01b-restart-'));
+    tempDirs.push(tempDir);
+    const dbPath = join(tempDir, 'pos-restart.sqlite');
+
+    // 1. Write offline sale + sync queue entry into SQLite, then CLOSE storage (simulate app shutdown/restart)
+    const storageBeforeRestart = createNodeSqliteStorageAdapter(dbPath);
+    await storageBeforeRestart.initialize();
+    const identity = await createDeviceIdentity('desktop_sqlite', 'Restart Terminal 01');
+    await storageBeforeRestart.saveDeviceIdentity(identity);
+
+    const clientSaleUuid = 'offline-restart-uuid-001';
+    const operationId = 'op_cash_restart_001';
+    const occurredAt = '2026-05-05T09:30:00.000Z';
+
+    const saleRecord: OfflineCashSaleRecord = {
+      clientSaleUuid,
+      operationId,
+      localReceiptRef: 'LOC-RST-0001',
+      deviceId: identity.deviceId,
+      terminalId,
+      terminalCode: 'TERM-01',
+      cashierStaffId: 3,
+      cashierName: 'Diego Cashier',
+      currencyCode: 'EUR',
+      paymentMethod: 'cash',
+      subtotalCents: 2200,
+      totalCents: 2200,
+      cashTenderedCents: 3000,
+      changeDueCents: 800,
+      items: [
+        {
+          productId: fufu.id,
+          variationId: null,
+          sku: fufu.sku,
+          barcode: null,
+          name: fufu.name,
+          unitPriceCents: 1100,
+          quantity: 2,
+          lineTotalCents: 2200,
+        },
+      ],
+      occurredAt,
+      syncStatus: 'pending_sync',
+      serverSaleId: null,
+      serverSaleNumber: null,
+      serverAckId: null,
+      conflictWarning: null,
+      lastError: null,
+      integritySeal: null,
+      taxConfigVersion: 3,
+      taxSnapshot: offlineSnapshot,
+      syncedAt: null,
+      createdAt: occurredAt,
+      updatedAt: occurredAt,
+    };
+
+    const seal = await computeOfflineSaleIntegritySeal(saleRecord, identity.fingerprint);
+    await storageBeforeRestart.saveOfflineCashSale({ ...saleRecord, integritySeal: seal });
+    await storageBeforeRestart.enqueue({
+      id: operationId,
+      operationId,
+      entity: 'cash_sale',
+      operation: 'create',
+      deviceId: identity.deviceId,
+      payload: {
+        clientSaleUuid,
+        localReceiptRef: 'LOC-RST-0001',
+        terminalId,
+        terminalCode: 'TERM-01',
+        paymentMethod: 'cash',
+        cashTenderedCents: 3000,
+        occurredAt,
+        taxConfigVersion: 3,
+        taxSnapshot: offlineSnapshot,
+        items: [
+          {
+            productId: fufu.id,
+            variationId: null,
+            sku: fufu.sku,
+            barcode: null,
+            name: fufu.name,
+            unitPriceCents: 1100,
+            quantity: 2,
+          },
+        ],
+      },
+    });
+    await storageBeforeRestart.close();
+
+    // 2. While terminal is offline/restarting, server updates category VAT rate from 10% -> 21%!
+    const rateChangeRes = await app.inject({
+      method: 'PUT',
+      url: `/api/tax/categories/${dryCat.id}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        taxTreatment: 'standard',
+        vatRateBps: 2100,
+        recargoRateBps: 520,
+        taxVerificationStatus: 'verified',
+        reason: 'Simulated future rate change while terminal offline',
+      },
+    });
+    expect(rateChangeRes.statusCode).toBe(200);
+
+    // 3. Reopen brand-new SQLite adapter on the same file (simulating full process restart)
+    const storageAfterRestart = createNodeSqliteStorageAdapter(dbPath);
+    await storageAfterRestart.initialize();
+
+    const reloadedIdentity = await storageAfterRestart.getDeviceIdentity();
+    expect(reloadedIdentity?.deviceId).toBe(identity.deviceId);
+    expect(reloadedIdentity?.fingerprint).toBe(identity.fingerprint);
+
+    const reloadedSales = await storageAfterRestart.listOfflineCashSales();
+    expect(reloadedSales).toHaveLength(1);
+    const reloadedSale = reloadedSales[0];
+    expect(reloadedSale.taxConfigVersion).toBe(3);
+    expect(reloadedSale.taxSnapshot?.taxableBaseCents).toBe(2000);
+    expect(reloadedSale.taxSnapshot?.totalVatCents).toBe(200);
+    expect(reloadedSale.taxSnapshot?.totalPayableCents).toBe(2200);
+    expect(await verifyOfflineSaleIntegritySeal(reloadedSale, identity.fingerprint)).toBe(true);
+
+    // 4. Local tampering with taxSnapshot or taxConfigVersion MUST invalidate the integrity seal
+    const locallyTamperedVat: OfflineCashSaleRecord = {
+      ...reloadedSale,
+      taxSnapshot: { ...reloadedSale.taxSnapshot!, totalVatCents: 199, taxableBaseCents: 2001 },
+    };
+    expect(await verifyOfflineSaleIntegritySeal(locallyTamperedVat, identity.fingerprint)).toBe(false);
+
+    const locallyTamperedVersion: OfflineCashSaleRecord = {
+      ...reloadedSale,
+      taxConfigVersion: 99,
+    };
+    expect(await verifyOfflineSaleIntegritySeal(locallyTamperedVersion, identity.fingerprint)).toBe(false);
+
+    // 5. Flush reopened queue against server -> historical 10% snapshot & version 3 MUST survive intact (NEVER adopt 21%)
+    const flushSummary = await processOfflineQueue(
+      storageAfterRestart,
+      {
+        submitOperation: async (params) => {
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/sync/operations',
+            headers: {
+              authorization: `Bearer ${cashierToken}`,
+              'x-retailflow-device-id': params.deviceId,
+            },
+            payload: {
+              operationId: params.operationId,
+              entity: params.entity,
+              operation: params.operation,
+              deviceId: params.deviceId,
+              payload: params.payload,
+            },
+          });
+          if (res.statusCode >= 400) {
+            const body = res.json();
+            const err = new Error(body.error || 'Sync failed') as Error & { status?: number; code?: string };
+            err.status = res.statusCode;
+            err.code = body.code;
+            throw err;
+          }
+          return res.json() as SyncOperationAck;
+        },
+      },
+      { deviceId: identity.deviceId }
+    );
+    expect(flushSummary.synced).toBe(1);
+    expect(flushSummary.failed).toBe(0);
+
+    const syncedRecord = (await storageAfterRestart.listOfflineCashSales())[0];
+    const serverSaleRes = await app.inject({
+      method: 'GET',
+      url: `/api/sales/${syncedRecord.serverSaleId}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(serverSaleRes.statusCode).toBe(200);
+    const serverSale = serverSaleRes.json();
+    expect(serverSale.financialBreakdownSnapshot.taxConfigVersion).toBe(3);
+    expect(serverSale.financialBreakdownSnapshot.taxableBaseCents).toBe(2000);
+    expect(serverSale.financialBreakdownSnapshot.totalVatCents).toBe(200);
+    expect(serverSale.items[0].taxAllocationSnapshot.vatRateBps).toBe(1000);
+
+    // 6. Verify all 4 newly-hardened tamper vectors are rejected with 400 on /api/sync/operations
+    const submitTampered = async (
+      opId: string,
+      uuid: string,
+      taxConfigVersion: number,
+      snapshot: SaleTaxSnapshot
+    ) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/sync/operations',
+        headers: {
+          authorization: `Bearer ${cashierToken}`,
+          'x-retailflow-device-id': identity.deviceId,
+        },
+        payload: {
+          operationId: opId,
+          entity: 'cash_sale',
+          operation: 'create',
+          deviceId: identity.deviceId,
+          payload: {
+            clientSaleUuid: uuid,
+            localReceiptRef: `LOC-TMP-${opId}`,
+            terminalId,
+            terminalCode: 'TERM-01',
+            paymentMethod: 'cash',
+            cashTenderedCents: 3000,
+            occurredAt,
+            taxConfigVersion,
+            taxSnapshot: snapshot,
+            items: [
+              {
+                productId: fufu.id,
+                sku: fufu.sku,
+                name: fufu.name,
+                unitPriceCents: 1100,
+                quantity: 2,
+              },
+            ],
+          },
+        },
+      });
+
+    // Vector A: Payload taxConfigVersion !== snapshot.taxConfigVersion
+    const versionMismatch = await submitTampered(
+      'op_tamper_ver',
+      'uuid_tamper_ver',
+      99,
+      structuredClone(offlineSnapshot)
+    );
+    expect(versionMismatch.statusCode).toBe(400);
+    expect(versionMismatch.json().code).toBe('OFFLINE_TAX_VERSION_MISMATCH');
+
+    // Vector B: Negative VAT balanced by inflated base (3000 + (-800) = 2200)
+    const negativeVat = structuredClone(offlineSnapshot);
+    negativeVat.taxableBaseCents = 3000;
+    negativeVat.totalVatCents = -800;
+    negativeVat.lines[0].taxableBaseCents = 3000;
+    negativeVat.lines[0].vatCents = -800;
+    negativeVat.breakdownByRate[0].taxableBaseCents = 3000;
+    negativeVat.breakdownByRate[0].vatCents = -800;
+    const negVatRes = await submitTampered('op_tamper_neg', 'uuid_tamper_neg', 3, negativeVat);
+    expect(negVatRes.statusCode).toBe(400);
+
+    // Vector C: Forged breakdownByRate bucket (reports wrong VAT bucket while top-level totals untouched)
+    const forgedBucket = structuredClone(offlineSnapshot);
+    forgedBucket.breakdownByRate[0].vatCents = 999;
+    forgedBucket.breakdownByRate[0].totalCents = 2999;
+    const forgedBucketRes = await submitTampered('op_tamper_bucket', 'uuid_tamper_bucket', 3, forgedBucket);
+    expect(forgedBucketRes.statusCode).toBe(400);
+
+    // Vector D: Mismatched line productId / quantity inside taxSnapshot.lines[0]
+    const mismatchedLine = structuredClone(offlineSnapshot);
+    mismatchedLine.lines[0].quantity = 5;
+    const mismatchedLineRes = await submitTampered('op_tamper_line', 'uuid_tamper_line', 3, mismatchedLine);
+    expect(mismatchedLineRes.statusCode).toBe(400);
+
+    await storageAfterRestart.close();
   });
 });
 

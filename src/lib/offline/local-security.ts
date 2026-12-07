@@ -178,10 +178,12 @@ export async function computeOfflineSaleIntegritySeal(
     | 'changeDueCents'
     | 'occurredAt'
     | 'items'
+    | 'taxConfigVersion'
+    | 'taxSnapshot'
   >,
   deviceFingerprint: string
 ): Promise<string> {
-  const canonical = JSON.stringify({
+  const payload: Record<string, unknown> = {
     clientSaleUuid: sale.clientSaleUuid,
     operationId: sale.operationId,
     localReceiptRef: sale.localReceiptRef,
@@ -198,8 +200,15 @@ export async function computeOfflineSaleIntegritySeal(
       lineTotalCents: i.lineTotalCents,
     })),
     fp: deviceFingerprint,
-  });
+  };
+  if (sale.taxConfigVersion !== undefined && sale.taxConfigVersion !== null) {
+    payload.taxConfigVersion = sale.taxConfigVersion;
+  }
+  if (sale.taxSnapshot !== undefined && sale.taxSnapshot !== null) {
+    payload.taxSnapshot = sale.taxSnapshot;
+  }
 
+  const canonical = JSON.stringify(payload);
   const digest = await sha256Hex(canonical);
   return `seal_v1_${digest.slice(0, 32)}`;
 }

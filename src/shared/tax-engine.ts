@@ -582,54 +582,167 @@ export function calculateProportionalRefundLineCents(params: {
   );
   const remainingQty = assertSafePositiveInt(params.remainingQuantity, 'remainingQuantity');
   const refundQty = assertSafePositiveInt(params.refundQuantity, 'refundQuantity');
-
-  if (refundQty >= remainingQty) {
-    return Math.max(0, origTotal - alreadyRefunded);
+  if (refundQty > remainingQty) {
+    throw new TaxCalculationError(
+      `Refund quantity (${refundQty}) exceeds remaining refundable quantity (${remainingQty}).`,
+      'REFUND_QTY_EXCEEDS_REMAINING'
+    );
   }
-  return Number(roundDivHalfUp(BigInt(origTotal) * BigInt(refundQty), BigInt(origQty)));
+
+  const remainingCents = Math.max(0, origTotal - alreadyRefunded);
+  if (refundQty === remainingQty) {
+    return remainingCents;
+  }
+  const proportional = Number(
+    roundDivHalfUp(BigInt(origTotal) * BigInt(refundQty), BigInt(origQty))
+  );
+  return Math.min(remainingCents, proportional);
+}
+
+function computeRefundLineTaxStep(params: {
+  origLine: SaleItemTaxSnapshot;
+  remQty: number;
+  remTotal: number;
+  remBase: number;
+  remVat: number;
+  remRecargo: number;
+  stepQty: number;
+}): {
+  lineTotal: number;
+  lineBase: number;
+  lineVat: number;
+  lineRecargo: number;
+} {
+  const { origLine, remQty, remTotal, remBase, remVat, remRecargo, stepQty } = params;
+  if (stepQty === remQty) {
+    return {
+      lineTotal: remTotal,
+      lineBase: remBase,
+      lineVat: remVat,
+      lineRecargo: remRecargo,
+    };
+  }
+
+  const ratioNum = BigInt(stepQty);
+  const ratioDen = BigInt(origLine.quantity);
+
+  const lineTotal = Math.min(
+    remTotal,
+    Number(roundDivHalfUp(BigInt(origLine.totalLineCents) * ratioNum, ratioDen))
+  );
+  let lineRecargo = Math.min(
+    remRecargo,
+    lineTotal,
+    Number(roundDivHalfUp(BigInt(origLine.recargoCents) * ratioNum, ratioDen))
+  );
+  let lineVat = Math.min(
+    remVat,
+    Math.max(0, lineTotal - lineRecargo),
+    Number(roundDivHalfUp(BigInt(origLine.vatCents) * ratioNum, ratioDen))
+  );
+  let lineBase = lineTotal - lineVat - lineRecargo;
+
+  // Preserve inductive non-negativity & remaining-component bounds (never over-refund base/vat/recargo)
+  if (lineBase > remBase) {
+    let overflow = lineBase - remBase;
+    const addVat = Math.min(overflow, remVat - lineVat);
+    lineVat += addVat;
+    overflow -= addVat;
+    const addRecargo = Math.min(overflow, remRecargo - lineRecargo);
+    lineRecargo += addRecargo;
+    lineBase = lineTotal - lineVat - lineRecargo;
+  }
+
+  return { lineTotal, lineBase, lineVat, lineRecargo };
 }
 
 /**
  * Calculates proportional tax reversal for a full or partial refund using the
  * original sale's immutable tax snapshot (never re-reading current rates!).
+ *
+ * When `priorRefundQuantities` is supplied for sequential partial refunds on the same line,
+ * deterministic replay guarantees every step satisfies `base + vat + recargo === total`,
+ * never exceeds remaining quantities/amounts, and the final refund absorbs any rounding
+ * remainder so cumulative refunds equal the original sale snapshot to the exact cent.
  */
 export function calculateRefundTaxFromSaleSnapshot(params: {
   originalSaleId: number;
   originalSnapshot: SaleTaxSnapshot;
-  refundLines: ReadonlyArray<{ productId: number; quantity: number }>;
+  refundLines: ReadonlyArray<{
+    productId: number;
+    quantity: number;
+    saleItemIndex?: number;
+    priorRefundQuantities?: ReadonlyArray<number>;
+  }>;
 }): RefundTaxSnapshot {
   const { originalSaleId, originalSnapshot, refundLines } = params;
   const bucketMap = new Map<string, TaxRateBucketBreakdown>();
 
   for (const rl of refundLines) {
     const qty = assertSafePositiveInt(rl.quantity, 'refundQuantity');
-    const origLine = originalSnapshot.lines.find((l) => l.productId === rl.productId);
+    const origLine =
+      rl.saleItemIndex !== undefined &&
+      Number.isInteger(rl.saleItemIndex) &&
+      rl.saleItemIndex >= 0 &&
+      rl.saleItemIndex < originalSnapshot.lines.length &&
+      originalSnapshot.lines[rl.saleItemIndex].productId === rl.productId
+        ? originalSnapshot.lines[rl.saleItemIndex]
+        : originalSnapshot.lines.find((l) => l.productId === rl.productId);
     if (!origLine) {
       throw new TaxCalculationError(
         `Product #${rl.productId} not found in original sale tax snapshot.`,
         'REFUND_LINE_NOT_IN_SNAPSHOT'
       );
     }
-    if (qty > origLine.quantity) {
+
+    let remQty = origLine.quantity;
+    let remTotal = origLine.totalLineCents;
+    let remBase = origLine.taxableBaseCents;
+    let remVat = origLine.vatCents;
+    let remRecargo = origLine.recargoCents;
+
+    if (rl.priorRefundQuantities && rl.priorRefundQuantities.length > 0) {
+      for (const priorQtyRaw of rl.priorRefundQuantities) {
+        const priorQty = assertSafePositiveInt(priorQtyRaw, 'priorRefundQuantity');
+        if (priorQty > remQty) {
+          throw new TaxCalculationError(
+            `Prior refund quantities exceed original quantity (${origLine.quantity}) for product #${rl.productId}.`,
+            'REFUND_QTY_EXCEEDS_ORIGINAL'
+          );
+        }
+        const priorStep = computeRefundLineTaxStep({
+          origLine,
+          remQty,
+          remTotal,
+          remBase,
+          remVat,
+          remRecargo,
+          stepQty: priorQty,
+        });
+        remQty -= priorQty;
+        remTotal -= priorStep.lineTotal;
+        remBase -= priorStep.lineBase;
+        remVat -= priorStep.lineVat;
+        remRecargo -= priorStep.lineRecargo;
+      }
+    }
+
+    if (qty > remQty) {
       throw new TaxCalculationError(
-        `Refund quantity (${qty}) exceeds original quantity (${origLine.quantity}) for product #${rl.productId}.`,
+        `Refund quantity (${qty}) exceeds remaining refundable quantity (${remQty}) for product #${rl.productId}.`,
         'REFUND_QTY_EXCEEDS_ORIGINAL'
       );
     }
 
-    const ratioNum = BigInt(qty);
-    const ratioDen = BigInt(origLine.quantity);
-
-    const lineTotal = Number(roundDivHalfUp(BigInt(origLine.totalLineCents) * ratioNum, ratioDen));
-    const lineRecargo = Math.min(
-      lineTotal,
-      Number(roundDivHalfUp(BigInt(origLine.recargoCents) * ratioNum, ratioDen))
-    );
-    const rawLineBase = Number(
-      roundDivHalfUp(BigInt(origLine.taxableBaseCents) * ratioNum, ratioDen)
-    );
-    const lineBase = Math.min(rawLineBase, Math.max(0, lineTotal - lineRecargo));
-    const lineVat = lineTotal - lineBase - lineRecargo;
+    const { lineTotal, lineBase, lineVat, lineRecargo } = computeRefundLineTaxStep({
+      origLine,
+      remQty,
+      remTotal,
+      remBase,
+      remVat,
+      remRecargo,
+      stepQty: qty,
+    });
 
     const key = `${origLine.taxTreatment}:${origLine.vatRateBps}:${origLine.recargoRateBps}`;
     const existing = bucketMap.get(key);
@@ -843,12 +956,30 @@ export function validateOfflineSaleTaxSnapshot(params: {
   snapshot: unknown;
   expectedTotalCents: number;
   expectedLineCount: number;
+  expectedTaxConfigVersion?: number | null;
+  expectedItems?: ReadonlyArray<{ productId: number; quantity: number }>;
 }): SaleTaxSnapshot {
   const snap = params.snapshot as Partial<SaleTaxSnapshot> | null | undefined;
   if (!snap || typeof snap !== 'object' || snap.schemaVersion !== 'es-vat-v1') {
     throw new TaxCalculationError(
       'Offline tax snapshot must use schemaVersion "es-vat-v1".',
       'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (!Number.isSafeInteger(snap.taxConfigVersion) || (snap.taxConfigVersion ?? 0) < 1) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot must carry a valid positive taxConfigVersion.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (
+    params.expectedTaxConfigVersion !== undefined &&
+    params.expectedTaxConfigVersion !== null &&
+    snap.taxConfigVersion !== params.expectedTaxConfigVersion
+  ) {
+    throw new TaxCalculationError(
+      `Offline tax snapshot version (${snap.taxConfigVersion}) does not match payload taxConfigVersion (${params.expectedTaxConfigVersion}).`,
+      'OFFLINE_TAX_VERSION_MISMATCH'
     );
   }
   if (!Array.isArray(snap.lines) || snap.lines.length !== params.expectedLineCount) {
@@ -859,6 +990,7 @@ export function validateOfflineSaleTaxSnapshot(params: {
   }
   if (
     !Number.isSafeInteger(snap.totalPayableCents) ||
+    (snap.totalPayableCents ?? -1) < 0 ||
     snap.totalPayableCents !== params.expectedTotalCents
   ) {
     throw new TaxCalculationError(
@@ -870,14 +1002,134 @@ export function validateOfflineSaleTaxSnapshot(params: {
     !Number.isSafeInteger(snap.taxableBaseCents) ||
     !Number.isSafeInteger(snap.totalVatCents) ||
     !Number.isSafeInteger(snap.totalRecargoCents) ||
+    (snap.taxableBaseCents ?? -1) < 0 ||
+    (snap.totalVatCents ?? -1) < 0 ||
+    (snap.totalRecargoCents ?? -1) < 0 ||
     (snap.taxableBaseCents ?? 0) + (snap.totalVatCents ?? 0) + (snap.totalRecargoCents ?? 0) !==
       snap.totalPayableCents
   ) {
     throw new TaxCalculationError(
-      'Offline tax snapshot base + VAT + recargo does not equal totalPayableCents.',
+      'Offline tax snapshot base + VAT + recargo must be non-negative integers equaling totalPayableCents.',
       'INVALID_OFFLINE_TAX_SNAPSHOT'
     );
   }
+
+  // Validate per-line integrity & reconciliation with top-level totals
+  let sumLineBase = 0;
+  let sumLineVat = 0;
+  let sumLineRecargo = 0;
+  let sumLineTotal = 0;
+
+  for (let idx = 0; idx < snap.lines.length; idx += 1) {
+    const line = snap.lines[idx] as Partial<SaleItemTaxSnapshot> | null | undefined;
+    if (!line || typeof line !== 'object') {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} is invalid.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    if (
+      !Number.isSafeInteger(line.productId) ||
+      !Number.isSafeInteger(line.quantity) ||
+      (line.quantity ?? 0) <= 0 ||
+      !Number.isSafeInteger(line.taxableBaseCents) ||
+      !Number.isSafeInteger(line.vatCents) ||
+      !Number.isSafeInteger(line.recargoCents) ||
+      !Number.isSafeInteger(line.totalLineCents) ||
+      (line.taxableBaseCents ?? -1) < 0 ||
+      (line.vatCents ?? -1) < 0 ||
+      (line.recargoCents ?? -1) < 0 ||
+      (line.totalLineCents ?? -1) < 0
+    ) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} contains negative or non-integer amounts.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    if (
+      (line.taxableBaseCents ?? 0) + (line.vatCents ?? 0) + (line.recargoCents ?? 0) !==
+      line.totalLineCents
+    ) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} base + VAT + recargo does not equal totalLineCents.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    if (params.expectedItems && params.expectedItems[idx]) {
+      const expected = params.expectedItems[idx];
+      if (line.productId !== expected.productId || line.quantity !== expected.quantity) {
+        throw new TaxCalculationError(
+          `Offline tax snapshot line #${idx + 1} product/quantity does not match offline sale item.`,
+          'INVALID_OFFLINE_TAX_SNAPSHOT'
+        );
+      }
+    }
+    sumLineBase += line.taxableBaseCents ?? 0;
+    sumLineVat += line.vatCents ?? 0;
+    sumLineRecargo += line.recargoCents ?? 0;
+    sumLineTotal += line.totalLineCents ?? 0;
+  }
+
+  if (
+    sumLineBase !== snap.taxableBaseCents ||
+    sumLineVat !== snap.totalVatCents ||
+    sumLineRecargo !== snap.totalRecargoCents ||
+    sumLineTotal !== snap.totalPayableCents
+  ) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot line totals do not reconcile with top-level totals.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+
+  // Validate breakdownByRate buckets so reporting aggregates cannot be forged independently
+  if (!Array.isArray(snap.breakdownByRate) || snap.breakdownByRate.length === 0) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot must include a non-empty breakdownByRate array.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  let sumBucketBase = 0;
+  let sumBucketVat = 0;
+  let sumBucketRecargo = 0;
+  let sumBucketTotal = 0;
+  for (const bucket of snap.breakdownByRate as Array<Partial<TaxRateBucketBreakdown>>) {
+    if (
+      !bucket ||
+      typeof bucket !== 'object' ||
+      !Number.isSafeInteger(bucket.taxableBaseCents) ||
+      !Number.isSafeInteger(bucket.vatCents) ||
+      !Number.isSafeInteger(bucket.recargoCents) ||
+      !Number.isSafeInteger(bucket.totalCents) ||
+      (bucket.taxableBaseCents ?? -1) < 0 ||
+      (bucket.vatCents ?? -1) < 0 ||
+      (bucket.recargoCents ?? -1) < 0 ||
+      (bucket.totalCents ?? -1) < 0 ||
+      (bucket.taxableBaseCents ?? 0) + (bucket.vatCents ?? 0) + (bucket.recargoCents ?? 0) !==
+        bucket.totalCents
+    ) {
+      throw new TaxCalculationError(
+        'Offline tax snapshot breakdownByRate contains invalid or inconsistent rate bucket.',
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    sumBucketBase += bucket.taxableBaseCents ?? 0;
+    sumBucketVat += bucket.vatCents ?? 0;
+    sumBucketRecargo += bucket.recargoCents ?? 0;
+    sumBucketTotal += bucket.totalCents ?? 0;
+  }
+  if (
+    sumBucketBase !== snap.taxableBaseCents ||
+    sumBucketVat !== snap.totalVatCents ||
+    sumBucketRecargo !== snap.totalRecargoCents ||
+    sumBucketTotal !== snap.totalPayableCents
+  ) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot breakdownByRate totals do not reconcile with top-level totals.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+
   return snap as SaleTaxSnapshot;
 }
 

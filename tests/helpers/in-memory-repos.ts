@@ -2265,6 +2265,11 @@ export function createInMemoryRepos(): {
               snapshot: input.taxSnapshot,
               expectedTotalCents: totals.totalCents,
               expectedLineCount: input.items.length,
+              expectedTaxConfigVersion: input.taxConfigVersion ?? null,
+              expectedItems: input.items.map((line) => ({
+                productId: line.productId,
+                quantity: line.quantity,
+              })),
             });
           } catch (err) {
             if (err instanceof TaxCalculationError) {
@@ -2680,9 +2685,11 @@ export function createInMemoryRepos(): {
           );
         }
 
+        const sortedExistingRefunds = [...existingRefunds].sort((a, b) => a.id - b.id);
         const refundedQtyBySaleItem = new Map<number, number>();
         const refundedCentsBySaleItem = new Map<number, number>();
-        for (const ref of existingRefunds) {
+        const priorRefundQtysBySaleItem = new Map<number, number[]>();
+        for (const ref of sortedExistingRefunds) {
           for (const ri of ref.items) {
             refundedQtyBySaleItem.set(
               ri.saleItemId,
@@ -2692,6 +2699,9 @@ export function createInMemoryRepos(): {
               ri.saleItemId,
               (refundedCentsBySaleItem.get(ri.saleItemId) ?? 0) + ri.lineRefundCents
             );
+            const list = priorRefundQtysBySaleItem.get(ri.saleItemId) ?? [];
+            list.push(ri.quantity);
+            priorRefundQtysBySaleItem.set(ri.saleItemId, list);
           }
         }
 
@@ -2776,6 +2786,7 @@ export function createInMemoryRepos(): {
             : undefined;
 
         const originalSaleTaxSnapshot = extractSaleTaxSnapshot(sale);
+        const saleItemIndexById = new Map(sale.items.map((item, idx) => [item.id, idx]));
         const refundFiscalMetadata = originalSaleTaxSnapshot
           ? (calculateRefundTaxFromSaleSnapshot({
               originalSaleId: sale.id,
@@ -2783,6 +2794,8 @@ export function createInMemoryRepos(): {
               refundLines: refundItemsOut.map((ri) => ({
                 productId: ri.productId,
                 quantity: ri.quantity,
+                saleItemIndex: saleItemIndexById.get(ri.saleItemId),
+                priorRefundQuantities: priorRefundQtysBySaleItem.get(ri.saleItemId) ?? [],
               })),
             }) as unknown as Record<string, unknown>)
           : null;
