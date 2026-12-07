@@ -1,0 +1,1014 @@
+/**
+ * Reusable Spanish VAT & Recargo de Equivalencia Calculation Engine.
+ *
+ * Design guarantees:
+ * - Pure integer EUR cents using BigInt intermediate arithmetic (zero float drift).
+ * - Deterministic commercial half-away-from-zero rounding.
+ * - Supports VAT-inclusive and VAT-exclusive pricing.
+ * - Supports 4%, 10%, 21%, other legally configured rates, zero-rated, and exempt treatments.
+ * - Supports mixed-rate sales, line & cart discounts, quantities, refunds/corrections,
+ *   and configurable recargo de equivalencia as a separately identifiable surcharge.
+ * - NEVER silently defaults unclassified/unverified products to 21% or any other rate.
+ */
+
+import { assertSafeNonNegativeInt, assertSafePositiveInt, bigIntToSafeNumber } from './money.ts';
+import type {
+  CategoryTaxMetadata,
+  PriceInputMode,
+  ProductTaxOverrideRecord,
+  RefundTaxSnapshot,
+  ResolvedProductTaxClassification,
+  SaleItemTaxSnapshot,
+  SaleTaxSnapshot,
+  SpanishTaxReportResponse,
+  SpanishVatRegime,
+  SupplierPurchaseRecord,
+  TaxRateBucketBreakdown,
+  TaxReportPeriodSummary,
+  TaxReportRateRow,
+  TaxTreatment,
+  UnclassifiedProductWarning,
+} from './tax-types.ts';
+import type { CategoryRecord, ProductRecord, RefundRecord, SaleRecord } from './types.ts';
+
+const BPS_SCALE = 10_000n;
+
+export class TaxCalculationError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'TaxCalculationError';
+    this.code = code;
+  }
+}
+
+/**
+ * Deterministic half-away-from-zero integer division on non-negative BigInts:
+ * round(numerator / denominator).
+ */
+export function roundDivHalfUp(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n) {
+    throw new RangeError('Denominator must be positive.');
+  }
+  if (numerator < 0n) {
+    return -roundDivHalfUp(-numerator, denominator);
+  }
+  return (numerator * 2n + denominator) / (2n * denominator);
+}
+
+export function assertValidRateBps(rateBps: number, label: string): number {
+  if (!Number.isSafeInteger(rateBps) || rateBps < 0 || rateBps > 10_000) {
+    throw new TaxCalculationError(
+      `${label} must be an integer in basis points between 0 and 10000 (0% to 100%).`,
+      'INVALID_TAX_RATE'
+    );
+  }
+  return rateBps;
+}
+
+export function formatBpsAsPercent(rateBps: number | null | undefined): string {
+  if (rateBps === null || rateBps === undefined) return '—';
+  const whole = Math.trunc(rateBps / 100);
+  const frac = Math.abs(rateBps % 100);
+  if (frac === 0) return `${whole}%`;
+  const trimmed = String(frac).padStart(2, '0').replace(/0+$/, '');
+  return `${whole}.${trimmed}%`;
+}
+
+export function isEffectiveOnDate(
+  effectiveFrom: string | null | undefined,
+  effectiveTo: string | null | undefined,
+  asOfIso: string
+): boolean {
+  const asOfMs = Date.parse(asOfIso);
+  if (!Number.isFinite(asOfMs)) return true;
+  if (effectiveFrom) {
+    const fromMs = Date.parse(effectiveFrom);
+    if (Number.isFinite(fromMs) && asOfMs < fromMs) return false;
+  }
+  if (effectiveTo) {
+    const toMs = Date.parse(effectiveTo);
+    if (Number.isFinite(toMs) && asOfMs > toMs) return false;
+  }
+  return true;
+}
+
+/**
+ * Validates that a tax treatment and rate combination is legally coherent
+ * without assuming any default rate when unclassified.
+ */
+export function resolveEffectiveRateBps(
+  treatment: TaxTreatment,
+  configuredVatRateBps: number | null
+): number {
+  if (treatment === 'unclassified') {
+    throw new TaxCalculationError(
+      'Cannot calculate VAT for an unclassified product or category.',
+      'UNCLASSIFIED_TAX_TREATMENT'
+    );
+  }
+  if (treatment === 'exempt' || treatment === 'zero_rated') {
+    if (configuredVatRateBps !== null && configuredVatRateBps !== 0) {
+      throw new TaxCalculationError(
+        `${treatment} treatment requires a 0% VAT rate.`,
+        'INVALID_ZERO_OR_EXEMPT_RATE'
+      );
+    }
+    return 0;
+  }
+  if (configuredVatRateBps === null) {
+    throw new TaxCalculationError(
+      `Tax treatment "${treatment}" requires an explicit VAT rate in basis points.`,
+      'MISSING_VAT_RATE'
+    );
+  }
+  return assertValidRateBps(configuredVatRateBps, 'vatRateBps');
+}
+
+/**
+ * Resolves a product's tax classification using strict 3-tier priority:
+ *  1. Product-specific verified active tax override (within effective dates)
+ *  2. Category-level verified active tax assignment (within effective dates)
+ *  3. Unverified — NEVER silently assigns 21% or any fallback rate.
+ */
+export function resolveProductTaxClassification(params: {
+  product: Pick<ProductRecord, 'id' | 'name' | 'categoryId' | 'category'>;
+  category?: (Pick<CategoryRecord, 'id' | 'name' | 'isActive'> & Partial<CategoryTaxMetadata>) | null;
+  productOverride?: ProductTaxOverrideRecord | null;
+  asOfIso?: string;
+}): ResolvedProductTaxClassification {
+  const asOf = params.asOfIso ?? new Date().toISOString();
+  const { product, category, productOverride } = params;
+
+  // Priority 1: Product-specific verified active override within effective window
+  if (productOverride && productOverride.isActive) {
+    const inWindow = isEffectiveOnDate(
+      productOverride.effectiveFrom,
+      productOverride.effectiveTo,
+      asOf
+    );
+    if (inWindow) {
+      if (
+        productOverride.verificationStatus === 'verified' &&
+        productOverride.taxTreatment !== 'unclassified'
+      ) {
+        const rateBps =
+          productOverride.taxTreatment === 'exempt' ||
+          productOverride.taxTreatment === 'zero_rated'
+            ? 0
+            : productOverride.vatRateBps;
+        if (rateBps !== null && rateBps >= 0) {
+          return {
+            productId: product.id,
+            source: 'product_override',
+            verified: true,
+            taxTreatment: productOverride.taxTreatment,
+            vatRateBps: rateBps,
+            recargoRateBps: productOverride.recargoRateBps ?? 0,
+            effectiveFrom: productOverride.effectiveFrom,
+            effectiveTo: productOverride.effectiveTo,
+            categoryId: category?.id ?? product.categoryId ?? null,
+            categoryName: category?.name ?? product.category ?? null,
+            overrideId: productOverride.id,
+            rejectionReason: null,
+          };
+        }
+      }
+      // An active unverified override explicitly flags the product as unverified
+      // rather than silently falling back to a category rate.
+      return {
+        productId: product.id,
+        source: 'unverified',
+        verified: false,
+        taxTreatment: productOverride.taxTreatment,
+        vatRateBps: null,
+        recargoRateBps: null,
+        effectiveFrom: productOverride.effectiveFrom,
+        effectiveTo: productOverride.effectiveTo,
+        categoryId: category?.id ?? product.categoryId ?? null,
+        categoryName: category?.name ?? product.category ?? null,
+        overrideId: productOverride.id,
+        rejectionReason: `Product "${product.name}" has an unverified product-level tax override.`,
+      };
+    }
+  }
+
+  // Priority 2: Category-level verified active tax assignment within effective window
+  if (category && category.isActive) {
+    const inWindow = isEffectiveOnDate(
+      category.taxEffectiveFrom,
+      category.taxEffectiveTo,
+      asOf
+    );
+    if (
+      inWindow &&
+      category.taxVerificationStatus === 'verified' &&
+      category.taxTreatment &&
+      category.taxTreatment !== 'unclassified'
+    ) {
+      const rateBps =
+        category.taxTreatment === 'exempt' || category.taxTreatment === 'zero_rated'
+          ? 0
+          : (category.vatRateBps ?? null);
+      if (rateBps !== null && rateBps >= 0) {
+        return {
+          productId: product.id,
+          source: 'category',
+          verified: true,
+          taxTreatment: category.taxTreatment,
+          vatRateBps: rateBps,
+          recargoRateBps: category.recargoRateBps ?? 0,
+          effectiveFrom: category.taxEffectiveFrom ?? null,
+          effectiveTo: category.taxEffectiveTo ?? null,
+          categoryId: category.id,
+          categoryName: category.name,
+          overrideId: null,
+          rejectionReason: null,
+        };
+      }
+    }
+  }
+
+  // Priority 3: Unverified — refuse to invent a VAT rate
+  return {
+    productId: product.id,
+    source: 'unverified',
+    verified: false,
+    taxTreatment: 'unclassified',
+    vatRateBps: null,
+    recargoRateBps: null,
+    effectiveFrom: null,
+    effectiveTo: null,
+    categoryId: category?.id ?? product.categoryId ?? null,
+    categoryName: category?.name ?? product.category ?? null,
+    overrideId: null,
+    rejectionReason: category
+      ? `Neither product "${product.name}" nor category "${category.name}" has a verified active VAT classification.`
+      : `Product "${product.name}" has no verified category or product-level VAT classification.`,
+  };
+}
+
+export interface LineTaxCalculationInput {
+  productId: number;
+  quantity: number;
+  unitPriceCents: number;
+  /** Optional explicit line discount in cents (applied in the same priceInputMode). */
+  lineDiscountCents?: number;
+  classification: ResolvedProductTaxClassification;
+}
+
+export interface SaleTaxCalculationInput {
+  regime: SpanishVatRegime;
+  taxConfigVersion: number;
+  priceInputMode: PriceInputMode;
+  /** Optional cart-wide discount in cents allocated proportionally across lines. */
+  cartDiscountCents?: number;
+  /**
+   * Whether recargo de equivalencia surcharge is explicitly applicable to the sale
+   * (e.g. wholesale supply to a recargo retailer; typically false for B2C retail consumers).
+   */
+  includeRecargoOnSale?: boolean;
+  calculatedAt?: string;
+  lines: readonly LineTaxCalculationInput[];
+}
+
+/**
+ * Computes exact taxable base, VAT, optional recargo, and total for a single net or gross amount.
+ */
+export function calculateAmountTaxBreakdown(params: {
+  amountCents: number;
+  priceInputMode: PriceInputMode;
+  taxTreatment: TaxTreatment;
+  vatRateBps: number | null;
+  recargoRateBps?: number | null;
+  includeRecargo?: boolean;
+}): {
+  taxableBaseCents: number;
+  vatCents: number;
+  recargoCents: number;
+  totalCents: number;
+  vatRateBps: number;
+  recargoRateBps: number;
+} {
+  const safeAmount = assertSafeNonNegativeInt(params.amountCents, 'amountCents');
+  const vatBps = resolveEffectiveRateBps(params.taxTreatment, params.vatRateBps);
+  const recBps =
+    params.includeRecargo &&
+    params.taxTreatment !== 'exempt' &&
+    params.taxTreatment !== 'zero_rated' &&
+    params.recargoRateBps != null
+      ? assertValidRateBps(params.recargoRateBps, 'recargoRateBps')
+      : 0;
+
+  const amountBig = BigInt(safeAmount);
+  const vatBigRate = BigInt(vatBps);
+  const recBigRate = BigInt(recBps);
+
+  if (params.priceInputMode === 'vat_inclusive') {
+    // Total = base * (10000 + vatBps + recBps) / 10000
+    // Base = round(total * 10000 / (10000 + vatBps + recBps))
+    const divisor = BPS_SCALE + vatBigRate + recBigRate;
+    const baseBig = roundDivHalfUp(amountBig * BPS_SCALE, divisor);
+    const recBig = recBigRate > 0n ? roundDivHalfUp(baseBig * recBigRate, BPS_SCALE) : 0n;
+    // VAT absorbs any 1-cent rounding residual so base + vat + recargo === total strictly
+    const vatBig = vatBigRate > 0n ? amountBig - baseBig - recBig : 0n;
+    const adjustedBase = vatBigRate === 0n && recBigRate === 0n ? amountBig : baseBig;
+
+    return {
+      taxableBaseCents: bigIntToSafeNumber(adjustedBase, 'taxableBaseCents'),
+      vatCents: bigIntToSafeNumber(vatBig < 0n ? 0n : vatBig, 'vatCents'),
+      recargoCents: bigIntToSafeNumber(recBig, 'recargoCents'),
+      totalCents: safeAmount,
+      vatRateBps: vatBps,
+      recargoRateBps: recBps,
+    };
+  }
+
+  // VAT-exclusive pricing: amountCents IS the taxable base
+  const vatBig = vatBigRate > 0n ? roundDivHalfUp(amountBig * vatBigRate, BPS_SCALE) : 0n;
+  const recBig = recBigRate > 0n ? roundDivHalfUp(amountBig * recBigRate, BPS_SCALE) : 0n;
+  const totalBig = amountBig + vatBig + recBig;
+
+  return {
+    taxableBaseCents: safeAmount,
+    vatCents: bigIntToSafeNumber(vatBig, 'vatCents'),
+    recargoCents: bigIntToSafeNumber(recBig, 'recargoCents'),
+    totalCents: bigIntToSafeNumber(totalBig, 'totalCents'),
+    vatRateBps: vatBps,
+    recargoRateBps: recBps,
+  };
+}
+
+/**
+ * Allocates a cart-wide integer cent discount proportionally across line net-of-line-discount amounts,
+ * distributing any rounding remainder deterministically to the largest lines first.
+ */
+function allocateCartDiscountProportionally(
+  lineAmountsCents: readonly number[],
+  cartDiscountCents: number
+): number[] {
+  const safeDiscount = assertSafeNonNegativeInt(cartDiscountCents, 'cartDiscountCents');
+  const total = lineAmountsCents.reduce((sum, v) => sum + v, 0);
+  if (safeDiscount === 0 || total === 0) {
+    return lineAmountsCents.map(() => 0);
+  }
+  if (safeDiscount > total) {
+    throw new TaxCalculationError(
+      'Cart discount cannot exceed the sum of line amounts after line discounts.',
+      'DISCOUNT_EXCEEDS_SUBTOTAL'
+    );
+  }
+
+  const totalBig = BigInt(total);
+  const discBig = BigInt(safeDiscount);
+  const baseAlloc: number[] = [];
+  const remainders: Array<{ index: number; rem: bigint; lineAmt: number }> = [];
+  let allocatedSum = 0;
+
+  for (let i = 0; i < lineAmountsCents.length; i++) {
+    const amt = lineAmountsCents[i];
+    const num = BigInt(amt) * discBig;
+    const floorVal = Number(num / totalBig);
+    const rem = num % totalBig;
+    baseAlloc.push(floorVal);
+    allocatedSum += floorVal;
+    remainders.push({ index: i, rem, lineAmt: amt });
+  }
+
+  let leftover = safeDiscount - allocatedSum;
+  remainders.sort((a, b) => {
+    if (b.rem !== a.rem) return b.rem > a.rem ? 1 : -1;
+    if (b.lineAmt !== a.lineAmt) return b.lineAmt - a.lineAmt;
+    return a.index - b.index;
+  });
+
+  for (let i = 0; i < remainders.length && leftover > 0; i++) {
+    const idx = remainders[i].index;
+    if (baseAlloc[idx] < lineAmountsCents[idx]) {
+      baseAlloc[idx] += 1;
+      leftover -= 1;
+    }
+  }
+
+  return baseAlloc;
+}
+
+/**
+ * Authoritative multi-line Spanish VAT & recargo calculation producing an immutable SaleTaxSnapshot.
+ * Rejects unverified product classifications instead of silently applying a default rate.
+ */
+export function calculateSaleTax(input: SaleTaxCalculationInput): SaleTaxSnapshot {
+  if (input.lines.length === 0) {
+    throw new TaxCalculationError('At least one line item is required for tax calculation.', 'EMPTY_LINES');
+  }
+
+  const includeRecargo = Boolean(input.includeRecargoOnSale);
+  const calculatedAt = input.calculatedAt ?? new Date().toISOString();
+
+  // Step 1: Validate every line & reject any unverified classification
+  const prepared = input.lines.map((line) => {
+    if (!line.classification.verified || line.classification.source === 'unverified') {
+      throw new TaxCalculationError(
+        line.classification.rejectionReason ??
+          `Product #${line.productId} has an unverified tax classification.`,
+        'UNVERIFIED_PRODUCT_TAX'
+      );
+    }
+
+    const qty = assertSafePositiveInt(line.quantity, 'quantity');
+    const unit = assertSafeNonNegativeInt(line.unitPriceCents, 'unitPriceCents');
+    const grossLineCents = bigIntToSafeNumber(BigInt(unit) * BigInt(qty), 'grossLineCents');
+    const lineDiscountCents = assertSafeNonNegativeInt(
+      line.lineDiscountCents ?? 0,
+      'lineDiscountCents'
+    );
+    if (lineDiscountCents > grossLineCents) {
+      throw new TaxCalculationError(
+        `Line discount (${lineDiscountCents}) exceeds line gross amount (${grossLineCents}) for product #${line.productId}.`,
+        'DISCOUNT_EXCEEDS_LINE'
+      );
+    }
+
+    const effectiveVatBps = resolveEffectiveRateBps(
+      line.classification.taxTreatment,
+      line.classification.vatRateBps
+    );
+    const effectiveRecargoBps =
+      includeRecargo &&
+      line.classification.taxTreatment !== 'exempt' &&
+      line.classification.taxTreatment !== 'zero_rated' &&
+      line.classification.recargoRateBps != null
+        ? assertValidRateBps(line.classification.recargoRateBps, 'recargoRateBps')
+        : 0;
+
+    return {
+      line,
+      qty,
+      unit,
+      grossLineCents,
+      lineDiscountCents,
+      afterLineDiscountCents: grossLineCents - lineDiscountCents,
+      effectiveVatBps,
+      effectiveRecargoBps,
+    };
+  });
+
+  // Step 2: Allocate optional cart-level discount proportionally across lines
+  const cartDiscounts = allocateCartDiscountProportionally(
+    prepared.map((p) => p.afterLineDiscountCents),
+    input.cartDiscountCents ?? 0
+  );
+
+  // Step 3: Compute line-level tax snapshots
+  const lineSnapshots: SaleItemTaxSnapshot[] = prepared.map((p, idx) => {
+    const allocatedCartDiscountCents = cartDiscounts[idx];
+    const totalDiscountCents = p.lineDiscountCents + allocatedCartDiscountCents;
+    const netAmountAfterDiscounts = p.grossLineCents - totalDiscountCents;
+
+    const breakdown = calculateAmountTaxBreakdown({
+      amountCents: netAmountAfterDiscounts,
+      priceInputMode: input.priceInputMode,
+      taxTreatment: p.line.classification.taxTreatment,
+      vatRateBps: p.effectiveVatBps,
+      recargoRateBps: p.effectiveRecargoBps,
+      includeRecargo,
+    });
+
+    return {
+      productId: p.line.productId,
+      quantity: p.qty,
+      unitPriceCents: p.unit,
+      priceInputMode: input.priceInputMode,
+      classificationSource: p.line.classification.source as Exclude<
+        ResolvedProductTaxClassification['source'],
+        'unverified'
+      >,
+      taxTreatment: p.line.classification.taxTreatment,
+      vatRateBps: breakdown.vatRateBps,
+      recargoRateBps: breakdown.recargoRateBps,
+      grossLineCents: p.grossLineCents,
+      lineDiscountCents: p.lineDiscountCents,
+      allocatedCartDiscountCents,
+      totalDiscountCents,
+      taxableBaseCents: breakdown.taxableBaseCents,
+      vatCents: breakdown.vatCents,
+      recargoCents: breakdown.recargoCents,
+      totalLineCents: breakdown.totalCents,
+      categoryId: p.line.classification.categoryId,
+      overrideId: p.line.classification.overrideId,
+    };
+  });
+
+  // Step 4: Group breakdown by (taxTreatment, vatRateBps, recargoRateBps)
+  const bucketMap = new Map<string, TaxRateBucketBreakdown>();
+  for (const ls of lineSnapshots) {
+    const key = `${ls.taxTreatment}:${ls.vatRateBps}:${ls.recargoRateBps}`;
+    const existing = bucketMap.get(key);
+    if (existing) {
+      existing.grossBeforeDiscountCents += ls.grossLineCents;
+      existing.discountCents += ls.totalDiscountCents;
+      existing.taxableBaseCents += ls.taxableBaseCents;
+      existing.vatCents += ls.vatCents;
+      existing.recargoCents += ls.recargoCents;
+      existing.totalCents += ls.totalLineCents;
+      existing.lineCount += 1;
+    } else {
+      bucketMap.set(key, {
+        taxTreatment: ls.taxTreatment,
+        vatRateBps: ls.vatRateBps,
+        recargoRateBps: ls.recargoRateBps,
+        grossBeforeDiscountCents: ls.grossLineCents,
+        discountCents: ls.totalDiscountCents,
+        taxableBaseCents: ls.taxableBaseCents,
+        vatCents: ls.vatCents,
+        recargoCents: ls.recargoCents,
+        totalCents: ls.totalLineCents,
+        lineCount: 1,
+      });
+    }
+  }
+
+  const breakdownByRate = Array.from(bucketMap.values()).sort((a, b) => {
+    if (b.vatRateBps !== a.vatRateBps) return b.vatRateBps - a.vatRateBps;
+    return a.taxTreatment.localeCompare(b.taxTreatment);
+  });
+
+  const grossTotalCents = lineSnapshots.reduce((s, l) => s + l.grossLineCents, 0);
+  const totalDiscountCents = lineSnapshots.reduce((s, l) => s + l.totalDiscountCents, 0);
+  const taxableBaseCents = lineSnapshots.reduce((s, l) => s + l.taxableBaseCents, 0);
+  const totalVatCents = lineSnapshots.reduce((s, l) => s + l.vatCents, 0);
+  const totalRecargoCents = lineSnapshots.reduce((s, l) => s + l.recargoCents, 0);
+  const totalPayableCents = lineSnapshots.reduce((s, l) => s + l.totalLineCents, 0);
+
+  return {
+    schemaVersion: 'es-vat-v1',
+    calculatedAt,
+    territory: 'mainland_spain',
+    regime: input.regime,
+    taxConfigVersion: input.taxConfigVersion,
+    priceInputMode: input.priceInputMode,
+    includeRecargoOnSale: includeRecargo,
+    grossTotalCents,
+    totalDiscountCents,
+    taxableBaseCents,
+    totalVatCents,
+    totalRecargoCents,
+    totalPayableCents,
+    breakdownByRate,
+    lines: lineSnapshots,
+  };
+}
+
+/**
+ * Calculates proportional tax reversal for a full or partial refund using the
+ * original sale's immutable tax snapshot (never re-reading current rates!).
+ */
+export function calculateRefundTaxFromSaleSnapshot(params: {
+  originalSaleId: number;
+  originalSnapshot: SaleTaxSnapshot;
+  refundLines: ReadonlyArray<{ productId: number; quantity: number }>;
+}): RefundTaxSnapshot {
+  const { originalSaleId, originalSnapshot, refundLines } = params;
+  const bucketMap = new Map<string, TaxRateBucketBreakdown>();
+
+  for (const rl of refundLines) {
+    const qty = assertSafePositiveInt(rl.quantity, 'refundQuantity');
+    const origLine = originalSnapshot.lines.find((l) => l.productId === rl.productId);
+    if (!origLine) {
+      throw new TaxCalculationError(
+        `Product #${rl.productId} not found in original sale tax snapshot.`,
+        'REFUND_LINE_NOT_IN_SNAPSHOT'
+      );
+    }
+    if (qty > origLine.quantity) {
+      throw new TaxCalculationError(
+        `Refund quantity (${qty}) exceeds original quantity (${origLine.quantity}) for product #${rl.productId}.`,
+        'REFUND_QTY_EXCEEDS_ORIGINAL'
+      );
+    }
+
+    const ratioNum = BigInt(qty);
+    const ratioDen = BigInt(origLine.quantity);
+
+    const lineTotal = Number(roundDivHalfUp(BigInt(origLine.totalLineCents) * ratioNum, ratioDen));
+    const lineRecargo = Number(roundDivHalfUp(BigInt(origLine.recargoCents) * ratioNum, ratioDen));
+    const lineBase = Number(roundDivHalfUp(BigInt(origLine.taxableBaseCents) * ratioNum, ratioDen));
+    const lineVat = Math.max(0, lineTotal - lineBase - lineRecargo);
+
+    const key = `${origLine.taxTreatment}:${origLine.vatRateBps}:${origLine.recargoRateBps}`;
+    const existing = bucketMap.get(key);
+    if (existing) {
+      existing.grossBeforeDiscountCents += lineTotal;
+      existing.taxableBaseCents += lineBase;
+      existing.vatCents += lineVat;
+      existing.recargoCents += lineRecargo;
+      existing.totalCents += lineTotal;
+      existing.lineCount += 1;
+    } else {
+      bucketMap.set(key, {
+        taxTreatment: origLine.taxTreatment,
+        vatRateBps: origLine.vatRateBps,
+        recargoRateBps: origLine.recargoRateBps,
+        grossBeforeDiscountCents: lineTotal,
+        discountCents: 0,
+        taxableBaseCents: lineBase,
+        vatCents: lineVat,
+        recargoCents: lineRecargo,
+        totalCents: lineTotal,
+        lineCount: 1,
+      });
+    }
+  }
+
+  const breakdownByRate = Array.from(bucketMap.values()).sort((a, b) => b.vatRateBps - a.vatRateBps);
+
+  return {
+    schemaVersion: 'es-vat-refund-v1',
+    originalSaleId,
+    originalTaxConfigVersion: originalSnapshot.taxConfigVersion,
+    regime: originalSnapshot.regime,
+    taxableBaseCents: breakdownByRate.reduce((s, b) => s + b.taxableBaseCents, 0),
+    totalVatCents: breakdownByRate.reduce((s, b) => s + b.vatCents, 0),
+    totalRecargoCents: breakdownByRate.reduce((s, b) => s + b.recargoCents, 0),
+    totalRefundCents: breakdownByRate.reduce((s, b) => s + b.totalCents, 0),
+    breakdownByRate,
+  };
+}
+
+/**
+ * Computes domestic Spanish supplier purchase line amounts keeping supplier VAT
+ * and recargo de equivalencia strictly separated and identifiable.
+ */
+export function calculateSupplierPurchaseLine(params: {
+  quantity: number;
+  unitCostCents: number;
+  vatRateBps: number;
+  recargoApplicable: boolean;
+  recargoRateBps?: number;
+}): {
+  taxableBaseCents: number;
+  vatCents: number;
+  recargoCents: number;
+  lineTotalCents: number;
+  vatRateBps: number;
+  recargoRateBps: number;
+} {
+  const qty = assertSafePositiveInt(params.quantity, 'quantity');
+  const unitCost = assertSafeNonNegativeInt(params.unitCostCents, 'unitCostCents');
+  const vatBps = assertValidRateBps(params.vatRateBps, 'vatRateBps');
+  const recBps = params.recargoApplicable
+    ? assertValidRateBps(params.recargoRateBps ?? 0, 'recargoRateBps')
+    : 0;
+
+  const baseBig = BigInt(unitCost) * BigInt(qty);
+  const vatBig = roundDivHalfUp(baseBig * BigInt(vatBps), BPS_SCALE);
+  const recBig = recBps > 0 ? roundDivHalfUp(baseBig * BigInt(recBps), BPS_SCALE) : 0n;
+  const totalBig = baseBig + vatBig + recBig;
+
+  return {
+    taxableBaseCents: bigIntToSafeNumber(baseBig, 'taxableBaseCents'),
+    vatCents: bigIntToSafeNumber(vatBig, 'vatCents'),
+    recargoCents: bigIntToSafeNumber(recBig, 'recargoCents'),
+    lineTotalCents: bigIntToSafeNumber(totalBig, 'lineTotalCents'),
+    vatRateBps: vatBps,
+    recargoRateBps: recBps,
+  };
+}
+
+export function extractSaleTaxSnapshot(sale: Pick<SaleRecord, 'financialBreakdownSnapshot'>): SaleTaxSnapshot | null {
+  const snap = sale.financialBreakdownSnapshot as unknown as SaleTaxSnapshot | null;
+  if (snap && typeof snap === 'object' && snap.schemaVersion === 'es-vat-v1') {
+    return snap;
+  }
+  return null;
+}
+
+export function extractRefundTaxSnapshot(refund: Pick<RefundRecord, 'fiscalMetadata'>): RefundTaxSnapshot | null {
+  const snap = refund.fiscalMetadata as unknown as RefundTaxSnapshot | null;
+  if (snap && typeof snap === 'object' && snap.schemaVersion === 'es-vat-refund-v1') {
+    return snap;
+  }
+  return null;
+}
+
+function getMonthKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function getQuarterKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  const y = d.getUTCFullYear();
+  const q = Math.floor(d.getUTCMonth() / 3) + 1;
+  return `${y}-Q${q}`;
+}
+
+function isWithinDateRange(iso: string, dateFrom?: string | null, dateTo?: string | null): boolean {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return false;
+  if (dateFrom) {
+    const fromMs = Date.parse(dateFrom);
+    if (Number.isFinite(fromMs) && ms < fromMs) return false;
+  }
+  if (dateTo) {
+    const toMs = Date.parse(dateTo);
+    if (Number.isFinite(toMs) && ms > toMs) return false;
+  }
+  return true;
+}
+
+/**
+ * Builds the comprehensive Spanish VAT & Recargo operational summary report.
+ * Explicitly distinguishes sales VAT collected, supplier VAT paid, potentially
+ * deductible input VAT, and recargo de equivalencia. Does NOT calculate full
+ * statutory tax liability or prepare Modelo 303 / 309 / 390 filings.
+ */
+export function buildSpanishTaxReport(params: {
+  regime: SpanishVatRegime;
+  liveCheckoutTaxEnabled: boolean;
+  dateFrom?: string | null;
+  dateTo?: string | null;
+  sales: readonly SaleRecord[];
+  refunds: readonly RefundRecord[];
+  supplierPurchases: readonly SupplierPurchaseRecord[];
+  products: readonly ProductRecord[];
+  categories: readonly (CategoryRecord & Partial<CategoryTaxMetadata>)[];
+  productOverrides: readonly ProductTaxOverrideRecord[];
+  asOfIso?: string;
+}): SpanishTaxReportResponse {
+  const generatedAt = params.asOfIso ?? new Date().toISOString();
+  const dateFrom = params.dateFrom ?? null;
+  const dateTo = params.dateTo ?? null;
+
+  const rateMap = new Map<string, TaxReportRateRow>();
+  const monthMap = new Map<string, TaxReportPeriodSummary>();
+  const quarterMap = new Map<string, TaxReportPeriodSummary>();
+
+  const getRateRow = (treatment: TaxTreatment, vatRateBps: number): TaxReportRateRow => {
+    const key = `${treatment}:${vatRateBps}`;
+    let row = rateMap.get(key);
+    if (!row) {
+      row = {
+        taxTreatment: treatment,
+        vatRateBps,
+        salesTaxableBaseCents: 0,
+        outputVatCents: 0,
+        salesGrossCents: 0,
+        refundTaxableBaseCents: 0,
+        refundVatCents: 0,
+        netTaxableBaseCents: 0,
+        netOutputVatCents: 0,
+        supplierPurchaseBaseCents: 0,
+        supplierPurchaseVatCents: 0,
+        potentiallyDeductibleInputVatCents: 0,
+        supplierRecargoCents: 0,
+      };
+      rateMap.set(key, row);
+    }
+    return row;
+  };
+
+  const getPeriodRow = (
+    map: Map<string, TaxReportPeriodSummary>,
+    periodKey: string
+  ): TaxReportPeriodSummary => {
+    let row = map.get(periodKey);
+    if (!row) {
+      row = {
+        periodKey,
+        label: periodKey,
+        salesTaxableBaseCents: 0,
+        outputVatCents: 0,
+        refundVatCents: 0,
+        netOutputVatCents: 0,
+        supplierPurchaseVatCents: 0,
+        potentiallyDeductibleInputVatCents: 0,
+        recargoCents: 0,
+      };
+      map.set(periodKey, row);
+    }
+    return row;
+  };
+
+  let salesTaxableBaseCents = 0;
+  let salesOutputVatCents = 0;
+  let salesRecargoDeEquivalenciaCents = 0;
+
+  for (const sale of params.sales) {
+    if (sale.status !== 'completed') continue;
+    const occurred = sale.completedAt ?? sale.occurredAt;
+    if (!isWithinDateRange(occurred, dateFrom, dateTo)) continue;
+    const snap = extractSaleTaxSnapshot(sale);
+    if (!snap) continue;
+
+    salesTaxableBaseCents += snap.taxableBaseCents;
+    salesOutputVatCents += snap.totalVatCents;
+    salesRecargoDeEquivalenciaCents += snap.totalRecargoCents;
+
+    const mRow = getPeriodRow(monthMap, getMonthKey(occurred));
+    mRow.salesTaxableBaseCents += snap.taxableBaseCents;
+    mRow.outputVatCents += snap.totalVatCents;
+    mRow.netOutputVatCents += snap.totalVatCents;
+    mRow.recargoCents += snap.totalRecargoCents;
+
+    const qRow = getPeriodRow(quarterMap, getQuarterKey(occurred));
+    qRow.salesTaxableBaseCents += snap.taxableBaseCents;
+    qRow.outputVatCents += snap.totalVatCents;
+    qRow.netOutputVatCents += snap.totalVatCents;
+    qRow.recargoCents += snap.totalRecargoCents;
+
+    for (const bucket of snap.breakdownByRate) {
+      const r = getRateRow(bucket.taxTreatment, bucket.vatRateBps);
+      r.salesTaxableBaseCents += bucket.taxableBaseCents;
+      r.outputVatCents += bucket.vatCents;
+      r.salesGrossCents += bucket.totalCents;
+      r.netTaxableBaseCents += bucket.taxableBaseCents;
+      r.netOutputVatCents += bucket.vatCents;
+    }
+  }
+
+  let refundTaxableBaseCents = 0;
+  let refundOutputVatCents = 0;
+
+  for (const refund of params.refunds) {
+    if (!isWithinDateRange(refund.createdAt, dateFrom, dateTo)) continue;
+    const snap = extractRefundTaxSnapshot(refund);
+    if (!snap) continue;
+
+    refundTaxableBaseCents += snap.taxableBaseCents;
+    refundOutputVatCents += snap.totalVatCents;
+
+    const mRow = getPeriodRow(monthMap, getMonthKey(refund.createdAt));
+    mRow.refundVatCents += snap.totalVatCents;
+    mRow.netOutputVatCents -= snap.totalVatCents;
+
+    const qRow = getPeriodRow(quarterMap, getQuarterKey(refund.createdAt));
+    qRow.refundVatCents += snap.totalVatCents;
+    qRow.netOutputVatCents -= snap.totalVatCents;
+
+    for (const bucket of snap.breakdownByRate) {
+      const r = getRateRow(bucket.taxTreatment, bucket.vatRateBps);
+      r.refundTaxableBaseCents += bucket.taxableBaseCents;
+      r.refundVatCents += bucket.vatCents;
+      r.netTaxableBaseCents -= bucket.taxableBaseCents;
+      r.netOutputVatCents -= bucket.vatCents;
+    }
+  }
+
+  let supplierPurchaseBaseCents = 0;
+  let supplierVatPaidCents = 0;
+  let potentiallyDeductibleInputVatCents = 0;
+  let nonDeductibleOrPendingSupplierVatCents = 0;
+  let supplierRecargoDeEquivalenciaCents = 0;
+
+  for (const purchase of params.supplierPurchases) {
+    if (!isWithinDateRange(purchase.invoiceDate, dateFrom, dateTo)) continue;
+    supplierPurchaseBaseCents += purchase.taxableBaseCents;
+    supplierVatPaidCents += purchase.totalVatCents;
+    supplierRecargoDeEquivalenciaCents += purchase.totalRecargoCents;
+
+    // Under recargo de equivalencia, input VAT on retail merchandise is generally NOT deductible;
+    // never automatically treat supplier VAT as deductible unless explicitly reviewed as deductible
+    // and not in recargo_de_equivalencia regime.
+    const canCountPotentiallyDeductible =
+      purchase.vatDeductibleStatus === 'deductible' &&
+      params.regime !== 'recargo_de_equivalencia';
+
+    if (canCountPotentiallyDeductible) {
+      potentiallyDeductibleInputVatCents += purchase.totalVatCents;
+    } else {
+      nonDeductibleOrPendingSupplierVatCents += purchase.totalVatCents;
+    }
+
+    const mRow = getPeriodRow(monthMap, getMonthKey(purchase.invoiceDate));
+    mRow.supplierPurchaseVatCents += purchase.totalVatCents;
+    if (canCountPotentiallyDeductible) {
+      mRow.potentiallyDeductibleInputVatCents += purchase.totalVatCents;
+    }
+    mRow.recargoCents += purchase.totalRecargoCents;
+
+    const qRow = getPeriodRow(quarterMap, getQuarterKey(purchase.invoiceDate));
+    qRow.supplierPurchaseVatCents += purchase.totalVatCents;
+    if (canCountPotentiallyDeductible) {
+      qRow.potentiallyDeductibleInputVatCents += purchase.totalVatCents;
+    }
+    qRow.recargoCents += purchase.totalRecargoCents;
+
+    for (const line of purchase.lines) {
+      const treatment: TaxTreatment =
+        line.vatRateBps === 2100
+          ? 'standard'
+          : line.vatRateBps === 1000
+            ? 'reduced'
+            : line.vatRateBps === 400
+              ? 'super_reduced'
+              : line.vatRateBps === 0
+                ? 'zero_rated'
+                : 'other_rate';
+      const r = getRateRow(treatment, line.vatRateBps);
+      r.supplierPurchaseBaseCents += line.taxableBaseCents;
+      r.supplierPurchaseVatCents += line.vatCents;
+      if (canCountPotentiallyDeductible) {
+        r.potentiallyDeductibleInputVatCents += line.vatCents;
+      }
+      r.supplierRecargoCents += line.recargoCents;
+    }
+  }
+
+  // Audit unclassified products, unverified categories, and unverified overrides
+  const categoryById = new Map(params.categories.map((c) => [c.id, c]));
+  const categoryByName = new Map(params.categories.map((c) => [c.name.toLowerCase(), c]));
+  const overrideByProductId = new Map(
+    params.productOverrides.filter((o) => o.isActive).map((o) => [o.productId, o])
+  );
+
+  const unclassifiedProducts: UnclassifiedProductWarning[] = [];
+  for (const prod of params.products) {
+    if (!prod.isActive) continue;
+    const cat =
+      (prod.categoryId ? categoryById.get(prod.categoryId) : undefined) ??
+      categoryByName.get(prod.category.toLowerCase()) ??
+      null;
+    const ov = overrideByProductId.get(prod.id) ?? null;
+    const resolved = resolveProductTaxClassification({
+      product: prod,
+      category: cat,
+      productOverride: ov,
+      asOfIso: generatedAt,
+    });
+    if (!resolved.verified) {
+      unclassifiedProducts.push({
+        productId: prod.id,
+        sku: prod.sku,
+        name: prod.name,
+        category: prod.category,
+        categoryId: prod.categoryId ?? cat?.id ?? null,
+        reason: resolved.rejectionReason ?? 'Unverified tax classification.',
+      });
+    }
+  }
+
+  const unverifiedCategories = params.categories
+    .filter((c) => c.isActive && c.taxVerificationStatus !== 'verified')
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      productCount: params.products.filter(
+        (p) =>
+          p.isActive &&
+          (p.categoryId === c.id || p.category.toLowerCase() === c.name.toLowerCase())
+      ).length,
+    }));
+
+  const productById = new Map(params.products.map((p) => [p.id, p]));
+  const unverifiedOverrides = params.productOverrides
+    .filter((o) => o.isActive && o.verificationStatus !== 'verified')
+    .map((o) => ({
+      overrideId: o.id,
+      productId: o.productId,
+      productName: o.productName ?? productById.get(o.productId)?.name ?? `Product #${o.productId}`,
+      taxTreatment: o.taxTreatment,
+    }));
+
+  return {
+    generatedAt,
+    dateFrom,
+    dateTo,
+    regime: params.regime,
+    liveCheckoutTaxEnabled: params.liveCheckoutTaxEnabled,
+    statutoryDisclaimer:
+      'Operational tax breakdown for review with a qualified Spanish gestor/tax advisor. RetailFlow POS does not determine total statutory VAT liability under all regimes from sales records alone and does not prepare or submit AEAT Modelo 303, Modelo 309, or Modelo 390.',
+    modeloAutomationEnabled: false,
+    summary: {
+      salesTaxableBaseCents,
+      salesOutputVatCents,
+      refundTaxableBaseCents,
+      refundOutputVatCents,
+      netOutputVatCents: salesOutputVatCents - refundOutputVatCents,
+      supplierPurchaseBaseCents,
+      supplierVatPaidCents,
+      potentiallyDeductibleInputVatCents,
+      nonDeductibleOrPendingSupplierVatCents,
+      supplierRecargoDeEquivalenciaCents,
+      salesRecargoDeEquivalenciaCents,
+      unclassifiedProductsCount: unclassifiedProducts.length,
+      unverifiedCategoriesCount: unverifiedCategories.length,
+      unverifiedOverridesCount: unverifiedOverrides.length,
+    },
+    byVatRate: Array.from(rateMap.values()).sort((a, b) => b.vatRateBps - a.vatRateBps),
+    monthlySummaries: Array.from(monthMap.values()).sort((a, b) =>
+      a.periodKey.localeCompare(b.periodKey)
+    ),
+    quarterlySummaries: Array.from(quarterMap.values()).sort((a, b) =>
+      a.periodKey.localeCompare(b.periodKey)
+    ),
+    unclassifiedProducts,
+    unverifiedCategories,
+    unverifiedOverrides,
+  };
+}

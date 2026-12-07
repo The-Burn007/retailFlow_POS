@@ -11,17 +11,17 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-brand text-highlight hover:bg-brand-hover border border-brand-deep/30 rf-brand-shadow hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.985] focus-visible:ring-brand',
+    'bg-brand text-white hover:bg-brand-hover border border-transparent rf-brand-shadow hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.985] focus-visible:ring-brand',
   secondary:
-    'bg-surface text-ink border border-line-strong hover:bg-surface-subtle hover:border-brand/40 active:scale-[0.985] shadow-[0_1px_2px_rgba(44,26,22,0.04)] focus-visible:ring-brand',
+    'bg-surface text-ink border border-line-strong/80 hover:bg-surface-subtle hover:border-brand/35 active:scale-[0.985] rf-card-shadow focus-visible:ring-brand',
   accent:
-    'bg-accent text-highlight hover:bg-accent-hover border border-brand-deep/20 shadow-[0_2px_6px_rgba(44,26,22,0.14)] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.985] focus-visible:ring-brand',
+    'bg-accent text-white hover:bg-accent-hover border border-transparent shadow-[0_2px_8px_rgba(107,53,42,0.18)] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.985] focus-visible:ring-brand',
   highlight:
-    'bg-highlight text-brand border border-highlight-border hover:bg-highlight-hover hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.985] shadow-[0_1px_4px_rgba(44,26,22,0.07)] focus-visible:ring-brand',
+    'bg-highlight text-brand border border-highlight-border hover:bg-highlight-hover hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.985] shadow-[0_1px_3px_rgba(67,31,24,0.06)] focus-visible:ring-brand',
   ghost:
-    'bg-transparent text-ink-muted hover:text-brand hover:bg-surface-subtle border border-transparent active:scale-[0.985] focus-visible:ring-brand',
+    'bg-transparent text-ink-muted hover:text-brand hover:bg-brand-soft/75 border border-transparent active:scale-[0.985] focus-visible:ring-brand',
   danger:
-    'bg-status-danger text-white hover:bg-status-danger-hover border border-transparent shadow-[0_1px_3px_rgba(180,35,24,0.22)] active:scale-[0.985] focus-visible:ring-status-danger',
+    'bg-status-danger text-white hover:bg-status-danger-hover border border-transparent shadow-[0_1px_3px_rgba(180,35,24,0.2)] active:scale-[0.985] focus-visible:ring-status-danger',
 };
 
 const sizeClasses: Record<ButtonSize, string> = {

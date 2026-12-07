@@ -15,6 +15,11 @@ import type {
   FinancialBreakdownSnapshotSlot,
   FiscalMetadataSlot,
 } from '../shared/types.ts';
+import type {
+  InvoiceLineSnapshot,
+  TaxRateBucketBreakdown,
+  VeriFactuReadinessMetadata,
+} from '../shared/tax-types.ts';
 
 /**
  * Single retail shop configuration (Spain / EUR).
@@ -149,7 +154,9 @@ export const activityLogs = pgTable('activity_logs', {
 });
 
 /**
- * Product categories & subcategories (hierarchical via nullable parent_id).
+ * Product categories & subcategories (hierarchical via nullable parent_id)
+ * with Phase 01 Spanish VAT & recargo de equivalencia classification metadata.
+ * Defaults strictly to `unclassified` / `unverified` (never assumes 21%).
  */
 export const categories = pgTable(
   'categories',
@@ -163,17 +170,38 @@ export const categories = pgTable(
     slug: text('slug').notNull(),
     description: text('description').notNull().default(''),
     isActive: boolean('is_active').notNull().default(true),
+    taxTreatment: text('tax_treatment').notNull().default('unclassified'),
+    vatRateBps: integer('vat_rate_bps'),
+    recargoRateBps: integer('recargo_rate_bps'),
+    taxEffectiveFrom: timestamp('tax_effective_from'),
+    taxEffectiveTo: timestamp('tax_effective_to'),
+    taxVerificationStatus: text('tax_verification_status').notNull().default('unverified'),
+    taxUpdatedAt: timestamp('tax_updated_at'),
+    taxUpdatedByStaffId: integer('tax_updated_by_staff_id').references(() => staffUsers.id, {
+      onDelete: 'set null',
+    }),
+    taxUpdatedByEmail: text('tax_updated_by_email').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('categories_shop_slug_uidx').on(table.shopId, table.slug),
     index('categories_shop_parent_idx').on(table.shopId, table.parentId),
+    index('categories_shop_tax_verification_idx').on(table.shopId, table.taxVerificationStatus),
+    check(
+      'categories_vat_rate_bps_range',
+      sql`${table.vatRateBps} IS NULL OR (${table.vatRateBps} >= 0 AND ${table.vatRateBps} <= 10000)`
+    ),
+    check(
+      'categories_recargo_rate_bps_range',
+      sql`${table.recargoRateBps} IS NULL OR (${table.recargoRateBps} >= 0 AND ${table.recargoRateBps} <= 10000)`
+    ),
   ]
 );
 
 /**
- * Retail suppliers for product sourcing & replenishment.
+ * Domestic Spanish retail suppliers for product sourcing & replenishment.
+ * Strictly domestic mainland Spain (zero import/customs columns).
  */
 export const suppliers = pgTable(
   'suppliers',
@@ -184,6 +212,9 @@ export const suppliers = pgTable(
       .notNull(),
     code: text('code').notNull(),
     name: text('name').notNull(),
+    taxId: text('tax_id').notNull().default(''),
+    addressLine: text('address_line').notNull().default(''),
+    postalCode: text('postal_code').notNull().default(''),
     contactName: text('contact_name').notNull().default(''),
     email: text('email').notNull().default(''),
     phone: text('phone').notNull().default(''),
@@ -967,5 +998,336 @@ export const cashShiftMovementsRelations = relations(cashShiftMovements, ({ one 
     references: [staffUsers.id],
   }),
 }));
+
+// =============================================================================
+// Phase 01: Spanish VAT Configuration, Overrides, Full Invoices & Domestic Purchases
+// =============================================================================
+
+/**
+ * Per-shop Spanish VAT regime & seller invoicing configuration (OWNER-controlled).
+ * Initial state MUST remain `regime = 'not_confirmed'` and `live_checkout_tax_enabled = false`.
+ */
+export const shopTaxConfigurations = pgTable(
+  'shop_tax_configurations',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    territory: text('territory').notNull().default('mainland_spain'),
+    businessStructure: text('business_structure').notNull().default('autonomo'),
+    regime: text('regime').notNull().default('not_confirmed'),
+    priceInputMode: text('price_input_mode').notNull().default('vat_inclusive'),
+    liveCheckoutTaxEnabled: boolean('live_checkout_tax_enabled').notNull().default(false),
+    invoicingEnabled: boolean('invoicing_enabled').notNull().default(false),
+    verifactuEnabled: boolean('verifactu_enabled').notNull().default(false),
+    sellerLegalName: text('seller_legal_name').notNull().default(''),
+    sellerTaxId: text('seller_tax_id').notNull().default(''),
+    sellerAddressLine: text('seller_address_line').notNull().default(''),
+    sellerCity: text('seller_city').notNull().default(''),
+    sellerPostalCode: text('seller_postal_code').notNull().default(''),
+    defaultInvoiceSeries: text('default_invoice_series').notNull().default('F'),
+    rectificativeInvoiceSeries: text('rectificative_invoice_series').notNull().default('R'),
+    regimeEffectiveDate: timestamp('regime_effective_date'),
+    regimeConfirmedAt: timestamp('regime_confirmed_at'),
+    regimeConfirmedByStaffId: integer('regime_confirmed_by_staff_id').references(
+      () => staffUsers.id,
+      { onDelete: 'set null' }
+    ),
+    regimeConfirmedByEmail: text('regime_confirmed_by_email').notNull().default(''),
+    configVersion: integer('config_version').notNull().default(1),
+    notes: text('notes').notNull().default(''),
+    updatedByStaffId: integer('updated_by_staff_id').references(() => staffUsers.id, {
+      onDelete: 'set null',
+    }),
+    updatedByEmail: text('updated_by_email').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('shop_tax_configurations_shop_uidx').on(table.shopId),
+    check('shop_tax_config_version_positive', sql`${table.configVersion} >= 1`),
+    check(
+      'shop_tax_unconfirmed_cannot_enable_live',
+      sql`${table.regime} <> 'not_confirmed' OR ${table.liveCheckoutTaxEnabled} = false`
+    ),
+  ]
+);
+
+/**
+ * Immutable audit log of every Spanish tax regime, category tax, and product override change.
+ */
+export const taxConfigurationHistory = pgTable(
+  'tax_configuration_history',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    changeType: text('change_type').notNull(),
+    targetId: text('target_id').notNull(),
+    effectiveDate: timestamp('effective_date'),
+    previousState: jsonb('previous_state').$type<Record<string, unknown> | null>(),
+    newState: jsonb('new_state').$type<Record<string, unknown>>().notNull(),
+    reason: text('reason').notNull().default(''),
+    actorStaffId: integer('actor_staff_id').references(() => staffUsers.id, {
+      onDelete: 'set null',
+    }),
+    actorEmail: text('actor_email').notNull().default(''),
+    actorRole: text('actor_role').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('tax_config_history_shop_created_idx').on(table.shopId, table.createdAt),
+    index('tax_config_history_target_idx').on(table.shopId, table.changeType, table.targetId),
+  ]
+);
+
+/**
+ * Product-level Spanish VAT override table (takes precedence over category-level VAT).
+ */
+export const productTaxOverrides = pgTable(
+  'product_tax_overrides',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    productId: integer('product_id')
+      .references(() => products.id, { onDelete: 'cascade' })
+      .notNull(),
+    taxTreatment: text('tax_treatment').notNull().default('unclassified'),
+    vatRateBps: integer('vat_rate_bps'),
+    recargoRateBps: integer('recargo_rate_bps'),
+    effectiveFrom: timestamp('effective_from'),
+    effectiveTo: timestamp('effective_to'),
+    isActive: boolean('is_active').notNull().default(true),
+    verificationStatus: text('verification_status').notNull().default('unverified'),
+    reason: text('reason').notNull().default(''),
+    updatedByStaffId: integer('updated_by_staff_id').references(() => staffUsers.id, {
+      onDelete: 'set null',
+    }),
+    updatedByEmail: text('updated_by_email').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('product_tax_overrides_shop_product_uidx').on(table.shopId, table.productId),
+    index('product_tax_overrides_shop_verified_idx').on(table.shopId, table.verificationStatus),
+    check(
+      'product_tax_override_vat_bps_range',
+      sql`${table.vatRateBps} IS NULL OR (${table.vatRateBps} >= 0 AND ${table.vatRateBps} <= 10000)`
+    ),
+    check(
+      'product_tax_override_recargo_bps_range',
+      sql`${table.recargoRateBps} IS NULL OR (${table.recargoRateBps} >= 0 AND ${table.recargoRateBps} <= 10000)`
+    ),
+  ]
+);
+
+/**
+ * Atomic sequential invoice counter per `(shop_id, invoice_series)` for concurrency-safe numbering.
+ */
+export const invoiceSequences = pgTable(
+  'invoice_sequences',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    invoiceSeries: text('invoice_series').notNull(),
+    lastSequenceNumber: integer('last_sequence_number').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('invoice_sequences_shop_series_uidx').on(table.shopId, table.invoiceSeries),
+    check('invoice_sequences_non_negative', sql`${table.lastSequenceNumber} >= 0`),
+  ]
+);
+
+/**
+ * Spanish full invoices and rectificative (correction) invoices.
+ * Immutable once issued; preserves seller/customer details, VAT breakdown,
+ * original sale/invoice links, and inactive Veri*Factu readiness slot.
+ */
+export const invoices = pgTable(
+  'invoices',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    invoiceSeries: text('invoice_series').notNull(),
+    sequenceNumber: integer('sequence_number').notNull(),
+    invoiceNumber: text('invoice_number').notNull(),
+    invoiceType: text('invoice_type').notNull().default('full'),
+    status: text('status').notNull().default('issued'),
+    idempotencyKey: text('idempotency_key'),
+    saleId: integer('sale_id').references(() => sales.id, { onDelete: 'restrict' }),
+    saleNumberSnapshot: text('sale_number_snapshot').notNull().default(''),
+    originalInvoiceId: integer('original_invoice_id'),
+    originalInvoiceNumber: text('original_invoice_number'),
+    refundId: integer('refund_id').references(() => refunds.id, { onDelete: 'restrict' }),
+    correctionReason: text('correction_reason').notNull().default(''),
+    invoiceDate: timestamp('invoice_date').defaultNow().notNull(),
+    sellerLegalName: text('seller_legal_name').notNull(),
+    sellerTaxId: text('seller_tax_id').notNull(),
+    sellerAddress: text('seller_address').notNull(),
+    customerLegalName: text('customer_legal_name').notNull(),
+    customerTaxId: text('customer_tax_id').notNull().default(''),
+    customerBillingAddress: text('customer_billing_address').notNull().default(''),
+    currencyCode: text('currency_code').notNull().default('EUR'),
+    taxConfigVersion: integer('tax_config_version').notNull().default(1),
+    taxRegimeSnapshot: text('tax_regime_snapshot').notNull(),
+    subtotalCents: integer('subtotal_cents').notNull(),
+    discountCents: integer('discount_cents').notNull().default(0),
+    taxableBaseCents: integer('taxable_base_cents').notNull(),
+    totalVatCents: integer('total_vat_cents').notNull(),
+    totalRecargoCents: integer('total_recargo_cents').notNull().default(0),
+    totalPayableCents: integer('total_payable_cents').notNull(),
+    vatBreakdown: jsonb('vat_breakdown').$type<TaxRateBucketBreakdown[]>().notNull(),
+    lines: jsonb('lines').$type<InvoiceLineSnapshot[]>().notNull(),
+    verifactuMetadata: jsonb('verifactu_metadata').$type<VeriFactuReadinessMetadata>().notNull(),
+    issuedByStaffId: integer('issued_by_staff_id').references(() => staffUsers.id, {
+      onDelete: 'set null',
+    }),
+    issuedByEmail: text('issued_by_email').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('invoices_shop_number_uidx').on(table.shopId, table.invoiceNumber),
+    uniqueIndex('invoices_shop_series_seq_uidx').on(
+      table.shopId,
+      table.invoiceSeries,
+      table.sequenceNumber
+    ),
+    uniqueIndex('invoices_shop_idempotency_uidx')
+      .on(table.shopId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    index('invoices_shop_date_idx').on(table.shopId, table.invoiceDate),
+    index('invoices_sale_idx').on(table.saleId),
+    check('invoices_sequence_positive', sql`${table.sequenceNumber} > 0`),
+    check('invoices_discount_non_negative', sql`${table.discountCents} >= 0`),
+  ]
+);
+
+/**
+ * Domestic Spanish supplier purchase invoices with separately identifiable supplier VAT
+ * and recargo de equivalencia. Strictly domestic Spain (zero import/customs fields).
+ */
+export const supplierPurchases = pgTable(
+  'supplier_purchases',
+  {
+    id: serial('id').primaryKey(),
+    shopId: integer('shop_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    idempotencyKey: text('idempotency_key'),
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    supplierName: text('supplier_name').notNull(),
+    supplierTaxId: text('supplier_tax_id').notNull(),
+    supplierAddress: text('supplier_address').notNull().default(''),
+    supplierInvoiceNumber: text('supplier_invoice_number').notNull(),
+    invoiceDate: timestamp('invoice_date').notNull(),
+    currencyCode: text('currency_code').notNull().default('EUR'),
+    taxableBaseCents: integer('taxable_base_cents').notNull(),
+    totalVatCents: integer('total_vat_cents').notNull(),
+    totalRecargoCents: integer('total_recargo_cents').notNull().default(0),
+    totalCostCents: integer('total_cost_cents').notNull(),
+    vatDeductibleStatus: text('vat_deductible_status').notNull().default('pending_review'),
+    paymentStatus: text('payment_status').notNull().default('unpaid'),
+    documentReference: text('document_reference').notNull().default(''),
+    notes: text('notes').notNull().default(''),
+    recordedByStaffId: integer('recorded_by_staff_id').references(() => staffUsers.id, {
+      onDelete: 'set null',
+    }),
+    recordedByEmail: text('recorded_by_email').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('supplier_purchases_shop_supplier_inv_uidx').on(
+      table.shopId,
+      table.supplierTaxId,
+      table.supplierInvoiceNumber
+    ),
+    uniqueIndex('supplier_purchases_shop_idempotency_uidx')
+      .on(table.shopId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    index('supplier_purchases_shop_date_idx').on(table.shopId, table.invoiceDate),
+    check('supplier_purchases_base_non_negative', sql`${table.taxableBaseCents} >= 0`),
+    check('supplier_purchases_vat_non_negative', sql`${table.totalVatCents} >= 0`),
+    check('supplier_purchases_recargo_non_negative', sql`${table.totalRecargoCents} >= 0`),
+    check('supplier_purchases_total_non_negative', sql`${table.totalCostCents} >= 0`),
+  ]
+);
+
+/**
+ * Line items for domestic Spanish supplier purchase invoices.
+ */
+export const supplierPurchaseItems = pgTable(
+  'supplier_purchase_items',
+  {
+    id: serial('id').primaryKey(),
+    purchaseId: integer('purchase_id')
+      .references(() => supplierPurchases.id, { onDelete: 'cascade' })
+      .notNull(),
+    productId: integer('product_id').references(() => products.id, { onDelete: 'set null' }),
+    description: text('description').notNull(),
+    sku: text('sku').notNull().default(''),
+    quantity: integer('quantity').notNull(),
+    unitCostCents: integer('unit_cost_cents').notNull(),
+    taxableBaseCents: integer('taxable_base_cents').notNull(),
+    vatRateBps: integer('vat_rate_bps').notNull(),
+    vatCents: integer('vat_cents').notNull(),
+    recargoApplicable: boolean('recargo_applicable').notNull().default(false),
+    recargoRateBps: integer('recargo_rate_bps').notNull().default(0),
+    recargoCents: integer('recargo_cents').notNull().default(0),
+    lineTotalCents: integer('line_total_cents').notNull(),
+  },
+  (table) => [
+    index('supplier_purchase_items_purchase_idx').on(table.purchaseId),
+    check('supplier_purchase_items_qty_positive', sql`${table.quantity} > 0`),
+    check('supplier_purchase_items_unit_non_negative', sql`${table.unitCostCents} >= 0`),
+    check(
+      'supplier_purchase_items_vat_bps_range',
+      sql`${table.vatRateBps} >= 0 AND ${table.vatRateBps} <= 10000`
+    ),
+    check(
+      'supplier_purchase_items_recargo_bps_range',
+      sql`${table.recargoRateBps} >= 0 AND ${table.recargoRateBps} <= 10000`
+    ),
+  ]
+);
+
+export const shopTaxConfigurationsRelations = relations(shopTaxConfigurations, ({ one }) => ({
+  shop: one(shops, { fields: [shopTaxConfigurations.shopId], references: [shops.id] }),
+}));
+
+export const productTaxOverridesRelations = relations(productTaxOverrides, ({ one }) => ({
+  shop: one(shops, { fields: [productTaxOverrides.shopId], references: [shops.id] }),
+  product: one(products, { fields: [productTaxOverrides.productId], references: [products.id] }),
+}));
+
+export const invoicesRelations = relations(invoices, ({ one }) => ({
+  shop: one(shops, { fields: [invoices.shopId], references: [shops.id] }),
+  sale: one(sales, { fields: [invoices.saleId], references: [sales.id] }),
+  refund: one(refunds, { fields: [invoices.refundId], references: [refunds.id] }),
+}));
+
+export const supplierPurchasesRelations = relations(supplierPurchases, ({ one, many }) => ({
+  shop: one(shops, { fields: [supplierPurchases.shopId], references: [shops.id] }),
+  supplier: one(suppliers, { fields: [supplierPurchases.supplierId], references: [suppliers.id] }),
+  items: many(supplierPurchaseItems),
+}));
+
+export const supplierPurchaseItemsRelations = relations(supplierPurchaseItems, ({ one }) => ({
+  purchase: one(supplierPurchases, {
+    fields: [supplierPurchaseItems.purchaseId],
+    references: [supplierPurchases.id],
+  }),
+  product: one(products, { fields: [supplierPurchaseItems.productId], references: [products.id] }),
+}));
+
 
 

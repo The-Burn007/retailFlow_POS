@@ -22,6 +22,7 @@ import {
   createSaleDraftSchema,
   createSaleRefundSchema,
   createStaffSchema,
+  createSupplierPurchaseSchema,
   csvImportSchema,
   hardwareCashDrawerCommandSchema,
   hardwareCashDrawerOpenSchema,
@@ -29,6 +30,8 @@ import {
   hardwarePrintRequestSchema,
   hardwareTestPrintSchema,
   imageUploadSchema,
+  issueFullInvoiceSchema,
+  issueRectificativeInvoiceSchema,
   openCashShiftSchema,
   ownerSetupSchema,
   passwordResetConfirmSchema,
@@ -50,9 +53,14 @@ import {
   syncOperationRequestSchema,
   syncProductUpdatePayloadSchema,
   syncShopUpdatePayloadSchema,
+  taxPreviewRequestSchema,
   terminalCreateSchema,
   terminalDevicesUpdateSchema,
   terminalStatusSchema,
+  updateCategoryTaxSchema,
+  updateShopTaxConfigSchema,
+  updateSupplierPurchaseStatusSchema,
+  upsertProductTaxOverrideSchema,
 } from '../validation.ts';
 import {
   createDefaultPaymentAdapterRegistry,
@@ -71,6 +79,11 @@ import {
   serializeProductsToCsv,
 } from '../../shared/csv.ts';
 import { exportReportDatasetToCsv } from '../../shared/reporting.ts';
+import {
+  calculateSaleTax,
+  resolveProductTaxClassification,
+  TaxCalculationError,
+} from '../../shared/tax-engine.ts';
 import { getPermissionsForRole, hasPermission } from '../../shared/permissions.ts';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 
@@ -2838,11 +2851,13 @@ export async function registerApiRoutes(
             });
           }
 
+          const { taxSnapshot, ...restSalePayload } = saleParsed.data;
           const ack = await repos.syncOfflineCashSale(
             {
               operationId,
               deviceId,
-              ...saleParsed.data,
+              ...restSalePayload,
+              taxSnapshot: (taxSnapshot as import('../../shared/tax-types.ts').SaleTaxSnapshot | null | undefined) ?? null,
             },
             syncActor
           );
@@ -3529,4 +3544,645 @@ export async function registerApiRoutes(
       }
     }
   );
+
+  // ===========================================================================
+  // Phase 01: Spanish VAT Configuration, Category/Product Tax, Domestic
+  // Supplier Purchases, Full Invoicing & Spanish Tax Reporting (OWNER ONLY)
+  // ===========================================================================
+
+  app.get(
+    '/api/tax/config',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (_request, reply) => {
+      try {
+        return await repos.getShopTaxConfiguration();
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to load Spanish VAT configuration';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.put(
+    '/api/tax/config',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (request, reply) => {
+      const parsed = updateShopTaxConfigSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid Spanish VAT configuration payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const updated = await repos.updateShopTaxConfiguration(parsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+          role: actor.role,
+        });
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'tax.config.updated',
+          targetType: 'shop_tax_config',
+          targetId: String(updated.id),
+          metadata: {
+            regime: updated.regime,
+            priceInputMode: updated.priceInputMode,
+            liveCheckoutTaxEnabled: updated.liveCheckoutTaxEnabled,
+            invoicingEnabled: updated.invoicingEnabled,
+            configVersion: updated.configVersion,
+            regimeEffectiveDate: updated.regimeEffectiveDate,
+          },
+          ipAddress: request.ip,
+        });
+        return updated;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to update Spanish VAT configuration';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/tax/categories/seed-defaults',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (request, reply) => {
+      const actor = request.staffUser!;
+      try {
+        const result = await repos.seedInitialSpanishCategories();
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'tax.categories.seeded',
+          targetType: 'category',
+          targetId: 'initial-spanish-categories',
+          metadata: {
+            createdCount: result.createdCount,
+            totalCategories: result.categories.length,
+          },
+          ipAddress: request.ip,
+        });
+        return reply.code(201).send(result);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to seed initial Spanish categories';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/tax/categories',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listCategoriesWithTaxStats();
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to load category tax classifications';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.put(
+    '/api/tax/categories/:id',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = updateCategoryTaxSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid category tax update payload',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const updated = await repos.updateCategoryTaxConfig(idParsed.data, bodyParsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+          role: actor.role,
+        });
+        if (!updated) {
+          return reply.code(404).send({ error: 'Category not found' });
+        }
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'tax.category.updated',
+          targetType: 'category_tax',
+          targetId: String(updated.id),
+          metadata: {
+            categoryName: updated.name,
+            taxTreatment: updated.taxTreatment,
+            vatRateBps: updated.vatRateBps,
+            recargoRateBps: updated.recargoRateBps,
+            taxVerificationStatus: updated.taxVerificationStatus,
+          },
+          ipAddress: request.ip,
+        });
+        return updated;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to update category tax configuration';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/tax/product-overrides',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listProductTaxOverrides();
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to load product tax overrides';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.put(
+    '/api/tax/product-overrides/:productId',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (request, reply) => {
+      const params = request.params as { productId?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.productId);
+      const bodyParsed = upsertProductTaxOverrideSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid product tax override payload',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const saved = await repos.upsertProductTaxOverride(idParsed.data, bodyParsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+          role: actor.role,
+        });
+        await repos.recordActivityLog({
+          shopId: saved.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'tax.product_override.saved',
+          targetType: 'product_tax_override',
+          targetId: String(saved.productId),
+          metadata: {
+            taxTreatment: saved.taxTreatment,
+            vatRateBps: saved.vatRateBps,
+            recargoRateBps: saved.recargoRateBps,
+            verificationStatus: saved.verificationStatus,
+            isActive: saved.isActive,
+          },
+          ipAddress: request.ip,
+        });
+        return saved;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to save product tax override';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/tax/product-overrides/:productId',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (request, reply) => {
+      const params = request.params as { productId?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.productId);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid product ID' });
+      }
+      const actor = request.staffUser!;
+      try {
+        const deleted = await repos.deleteProductTaxOverride(idParsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+          role: actor.role,
+        });
+        if (!deleted) {
+          return reply.code(404).send({ error: 'Product tax override not found' });
+        }
+        await repos.recordActivityLog({
+          shopId: actor.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'tax.product_override.deleted',
+          targetType: 'product_tax_override',
+          targetId: String(idParsed.data),
+          ipAddress: request.ip,
+        });
+        return reply.code(204).send();
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to delete product tax override';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/tax/history',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (request, reply) => {
+      const q = request.query as { limit?: string };
+      const parsedLimit = q.limit ? Number.parseInt(q.limit, 10) : 100;
+      try {
+        return await repos.listTaxConfigurationHistory(
+          Number.isFinite(parsedLimit) ? parsedLimit : 100
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to load tax configuration history';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/tax/preview',
+    { preHandler: [requireAuth, requirePermission('tax:manage')] },
+    async (request, reply) => {
+      const parsed = taxPreviewRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid tax preview payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      try {
+        const [config, allProducts, allCategories, allOverrides] = await Promise.all([
+          repos.getShopTaxConfiguration(),
+          repos.listProducts(),
+          repos.listCategories(),
+          repos.listProductTaxOverrides(),
+        ]);
+        const asOfIso = parsed.data.asOfDate ?? new Date().toISOString();
+        const productById = new Map(allProducts.map((p) => [p.id, p]));
+        const catById = new Map(allCategories.map((c) => [c.id, c]));
+        const catByName = new Map(allCategories.map((c) => [c.name.trim().toLowerCase(), c]));
+        const overrideByProduct = new Map(allOverrides.map((o) => [o.productId, o]));
+
+        const lines = parsed.data.lines.map((line) => {
+          const product = productById.get(line.productId);
+          if (!product) {
+            throw new repos.DomainConflictError(
+              `Product #${line.productId} not found.`,
+              'PRODUCT_NOT_FOUND',
+              404
+            );
+          }
+          const category =
+            (product.categoryId !== null && product.categoryId !== undefined
+              ? catById.get(product.categoryId)
+              : undefined) ??
+            catByName.get(product.category.trim().toLowerCase()) ??
+            null;
+          const classification = resolveProductTaxClassification({
+            product,
+            category,
+            productOverride: overrideByProduct.get(product.id) ?? null,
+            asOfIso,
+          });
+          return {
+            productId: product.id,
+            quantity: line.quantity,
+            unitPriceCents: line.unitPriceCents ?? product.unitPriceCents,
+            lineDiscountCents: line.lineDiscountCents,
+            classification,
+          };
+        });
+
+        const preview = calculateSaleTax({
+          regime: config.regime,
+          taxConfigVersion: config.configVersion,
+          priceInputMode: parsed.data.priceInputMode ?? config.priceInputMode,
+          cartDiscountCents: parsed.data.cartDiscountCents,
+          includeRecargoOnSale: parsed.data.includeRecargo,
+          calculatedAt: asOfIso,
+          lines,
+        });
+        return preview;
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        if (error instanceof TaxCalculationError) {
+          return reply.code(422).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to calculate Spanish VAT preview';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Domestic Spanish Supplier Purchases (OWNER ONLY — Zero Import Scope)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/supplier-purchases',
+    { preHandler: [requireAuth, requirePermission('supplier_purchases:manage')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listSupplierPurchases();
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to load supplier purchases';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/supplier-purchases',
+    { preHandler: [requireAuth, requirePermission('supplier_purchases:manage')] },
+    async (request, reply) => {
+      const parsed = createSupplierPurchaseSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid domestic Spanish supplier purchase payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const result = await repos.createSupplierPurchase(parsed.data, {
+          staffId: actor.id,
+          email: actor.email,
+          role: actor.role,
+        });
+        if (!result.idempotentReplay) {
+          await repos.recordActivityLog({
+            shopId: result.purchase.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'supplier_purchase.created',
+            targetType: 'supplier_purchase',
+            targetId: result.purchase.supplierInvoiceNumber,
+            metadata: {
+              purchaseId: result.purchase.id,
+              supplierName: result.purchase.supplierName,
+              taxableBaseCents: result.purchase.taxableBaseCents,
+              totalVatCents: result.purchase.totalVatCents,
+              totalRecargoCents: result.purchase.totalRecargoCents,
+              totalCostCents: result.purchase.totalCostCents,
+            },
+            ipAddress: request.ip,
+          });
+        }
+        return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to create supplier purchase';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/supplier-purchases/:id',
+    { preHandler: [requireAuth, requirePermission('supplier_purchases:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = updateSupplierPurchaseStatusSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid supplier purchase status update',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const updated = await repos.updateSupplierPurchaseStatus(idParsed.data, bodyParsed.data);
+        if (!updated) {
+          return reply.code(404).send({ error: 'Supplier purchase not found' });
+        }
+        await repos.recordActivityLog({
+          shopId: updated.shopId,
+          actorStaffId: actor.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'supplier_purchase.updated',
+          targetType: 'supplier_purchase',
+          targetId: updated.supplierInvoiceNumber,
+          metadata: {
+            paymentStatus: updated.paymentStatus,
+            vatDeductibleStatus: updated.vatDeductibleStatus,
+          },
+          ipAddress: request.ip,
+        });
+        return updated;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to update supplier purchase';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Full & Rectificative Spanish Invoices (OWNER ONLY — Inactive until confirmed)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/invoices',
+    { preHandler: [requireAuth, requirePermission('invoices:manage')] },
+    async (_request, reply) => {
+      try {
+        return await repos.listInvoices();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load invoices';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.get(
+    '/api/invoices/:id',
+    { preHandler: [requireAuth, requirePermission('invoices:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      if (!idParsed.success) {
+        return reply.code(400).send({ error: 'Invalid invoice ID' });
+      }
+      try {
+        const invoice = await repos.getInvoiceById(idParsed.data);
+        if (!invoice) {
+          return reply.code(404).send({ error: 'Invoice not found' });
+        }
+        return invoice;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unable to load invoice';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/invoices',
+    { preHandler: [requireAuth, requirePermission('invoices:manage')] },
+    async (request, reply) => {
+      const parsed = issueFullInvoiceSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid full invoice payload',
+          details: parsed.error.flatten().fieldErrors,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const result = await repos.issueFullInvoice(
+          {
+            ...parsed.data,
+            invoiceDate: parsed.data.invoiceDate ?? undefined,
+          },
+          {
+            staffId: actor.id,
+            email: actor.email,
+            role: actor.role,
+          }
+        );
+        if (!result.idempotentReplay) {
+          await repos.recordActivityLog({
+            shopId: result.invoice.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'invoice.issued',
+            targetType: 'invoice',
+            targetId: result.invoice.invoiceNumber,
+            metadata: {
+              invoiceId: result.invoice.id,
+              invoiceType: result.invoice.invoiceType,
+              saleId: result.invoice.saleId,
+              totalPayableCents: result.invoice.totalPayableCents,
+              totalVatCents: result.invoice.totalVatCents,
+              taxConfigVersion: result.invoice.taxConfigVersion,
+            },
+            ipAddress: request.ip,
+          });
+        }
+        return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message = error instanceof Error ? error.message : 'Unable to issue full invoice';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/invoices/:id/rectify',
+    { preHandler: [requireAuth, requirePermission('invoices:manage')] },
+    async (request, reply) => {
+      const params = request.params as { id?: string };
+      const idParsed = positiveIntParamSchema.safeParse(params.id);
+      const bodyParsed = issueRectificativeInvoiceSchema.safeParse(request.body);
+      if (!idParsed.success || !bodyParsed.success) {
+        return reply.code(400).send({
+          error: 'Invalid rectificative invoice payload',
+          details: !bodyParsed.success ? bodyParsed.error.flatten().fieldErrors : undefined,
+        });
+      }
+      const actor = request.staffUser!;
+      try {
+        const result = await repos.issueCorrectionInvoice(
+          idParsed.data,
+          {
+            ...bodyParsed.data,
+            invoiceDate: bodyParsed.data.invoiceDate ?? undefined,
+          },
+          {
+            staffId: actor.id,
+            email: actor.email,
+            role: actor.role,
+          }
+        );
+        if (!result.idempotentReplay) {
+          await repos.recordActivityLog({
+            shopId: result.invoice.shopId,
+            actorStaffId: actor.id,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'invoice.rectified',
+            targetType: 'invoice',
+            targetId: result.invoice.invoiceNumber,
+            metadata: {
+              invoiceId: result.invoice.id,
+              originalInvoiceId: result.invoice.originalInvoiceId,
+              originalInvoiceNumber: result.invoice.originalInvoiceNumber,
+              totalPayableCents: result.invoice.totalPayableCents,
+            },
+            ipAddress: request.ip,
+          });
+        }
+        return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+      } catch (error) {
+        if (error instanceof repos.DomainConflictError) {
+          return reply.code(error.status).send({ error: error.message, code: error.code });
+        }
+        const message =
+          error instanceof Error ? error.message : 'Unable to issue rectificative invoice';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Dedicated Spanish Tax Reporting Endpoint (OWNER ONLY — Keeps /api/reports/overview untouched)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/reports/tax',
+    { preHandler: [requireAuth, requirePermission('tax:reports')] },
+    async (request, reply) => {
+      const q = request.query as { dateFrom?: string; dateTo?: string };
+      try {
+        return await repos.getSpanishTaxReport({
+          dateFrom: q.dateFrom ?? null,
+          dateTo: q.dateTo ?? null,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to load Spanish tax report';
+        return reply.code(500).send({ error: message });
+      }
+    }
+  );
 }
+

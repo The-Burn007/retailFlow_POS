@@ -1,72 +1,53 @@
 @import "tailwindcss";
 
-:root {
-  /* Official RetailFlow Brand Identity — Exact Non-Negotiable Core Tokens */
-  --brand-primary: #6b352a;
-  --brand-secondary: #fff1a6;
-  --brand-primary-hover: #572a22;
-  --brand-primary-soft: #89584d;
-
-  --surface-primary: #faf7f2;
-  --surface-secondary: #f4efe7;
-  --surface-brand: #6b352a;
-
-  --text-primary: #2c1a16;
-  --text-on-brand: #fff1a6;
-
-  --border-brand: #e5d27b;
-}
-
 @theme {
   --font-heading: "DM Sans Variable", "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* Navigation Rail — Soft Butter (#FFF1A6) */
-  --color-sidebar: #fff1a6;
-  --color-sidebar-hover: #f7e691;
-  --color-sidebar-border: #e5d27b;
+  /* Warm Espresso & Ivory Neutrals (built around Clay Brown #6B352A & Soft Butter #FFF1A6) */
+  --color-sidebar: #231917;
+  --color-sidebar-hover: #322421;
+  --color-sidebar-border: #3E2D29;
 
-  /* Warm Neutral Workspace Canvas & Floating White Surfaces (~60% visual area) */
-  --color-canvas: #faf7f2;
+  --color-canvas: #faf8f4;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f4efe7;
-  --color-line: #e8dfd3;
-  --color-line-strong: #d9ccb9;
+  --color-surface-subtle: #f5f1e9;
+  --color-line: #eae2d6;
+  --color-line-strong: #d6c9b8;
 
-  /* High-Contrast Warm Espresso Typography */
-  --color-ink: #2c1a16;
-  --color-ink-muted: #6d564e;
+  --color-ink: #231917;
+  --color-ink-muted: #6a5b56;
 
-  /* Official Primary Brand — Clay Brown #6B352A (~25% visual area) */
+  /* Official Primary Brand — Clay Brown #6B352A */
   --color-brand: #6b352a;
-  --color-brand-hover: #572a22;
-  --color-brand-deep: #452019;
-  --color-brand-soft: #f5ebe6;
-  --color-brand-border: #dcc4bb;
+  --color-brand-hover: #562920;
+  --color-brand-deep: #431f18;
+  --color-brand-soft: #f6ece9;
+  --color-brand-border: #e0c6be;
 
-  /* Supporting Warm Clay Accent */
-  --color-accent: #89584d;
-  --color-accent-hover: #71453b;
-  --color-accent-soft: #f5ebe6;
-  --color-accent-border: #dcc4bb;
+  /* Official Complementary Accent — Warm Clay & Soft Butter #FFF1A6 */
+  --color-accent: #8d5544;
+  --color-accent-hover: #734234;
+  --color-accent-soft: #fff1a6;
+  --color-accent-border: #edd979;
   --color-accent-ink: #6b352a;
 
-  /* Official Brand Highlight — Soft Butter #FFF1A6 (~15% visual area) */
+  /* Official Complementary Brand Surface — Soft Butter #FFF1A6 */
   --color-highlight: #fff1a6;
-  --color-highlight-hover: #f7e691;
-  --color-highlight-soft: #fff8d6;
-  --color-highlight-border: #e5d27b;
-  --color-highlight-strong: #d1ac4c;
-  --color-highlight-ink: #3d211b;
+  --color-highlight-hover: #fbe685;
+  --color-highlight-soft: #fff9d9;
+  --color-highlight-border: #edd979;
+  --color-highlight-strong: #e4c954;
+  --color-highlight-ink: #431f18;
 
-  /* Restrained Functional Status Colors */
-  --color-status-ok: #265d3d;
-  --color-status-ok-bg: #eef7f0;
-  --color-status-ok-border: #b6dbc1;
-  --color-status-warn: #8c4d0e;
-  --color-status-warn-bg: #fff6db;
-  --color-status-warn-border: #e3c27a;
+  /* Restrained Functional Status Colors (never decorative brand accents) */
+  --color-status-ok: #2e6b47;
+  --color-status-ok-bg: #eef7f1;
+  --color-status-ok-border: #c5e3cf;
+  --color-status-warn: #9a5b13;
+  --color-status-warn-bg: #fdf6e7;
+  --color-status-warn-border: #eed49b;
   --color-status-danger: #b42318;
   --color-status-danger-hover: #912018;
   --color-status-danger-bg: #fef3f2;
@@ -76,10 +57,10 @@
   --radius-card: 12px;
   --radius-panel: 14px;
 
-  --shadow-card: 0 2px 10px rgba(44, 26, 22, 0.045), 0 1px 2px rgba(44, 26, 22, 0.03);
-  --shadow-card-hover: 0 10px 24px rgba(44, 26, 22, 0.085), 0 2px 6px rgba(44, 26, 22, 0.045);
-  --shadow-popover: 0 18px 38px rgba(44, 26, 22, 0.16), 0 4px 10px rgba(44, 26, 22, 0.08);
-  --shadow-brand: 0 4px 14px rgba(107, 53, 42, 0.22), 0 1px 3px rgba(69, 32, 25, 0.14);
+  --shadow-card: 0 2px 12px rgba(67, 31, 24, 0.04), 0 1px 2px rgba(67, 31, 24, 0.025);
+  --shadow-card-hover: 0 10px 26px rgba(67, 31, 24, 0.08), 0 2px 6px rgba(67, 31, 24, 0.035);
+  --shadow-popover: 0 18px 40px rgba(35, 25, 23, 0.14), 0 2px 8px rgba(35, 25, 23, 0.06);
+  --shadow-brand: 0 4px 14px rgba(107, 53, 42, 0.24), 0 1px 2px rgba(107, 53, 42, 0.14);
 
   --ease-rf: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-rf-snap: cubic-bezier(0.45, 0, 0.15, 1);
@@ -89,16 +70,14 @@
   html {
     font-family: var(--font-sans);
     font-optical-sizing: auto;
-    color: var(--text-primary);
-    background-color: var(--surface-primary);
+    color: var(--color-ink);
+    background-color: var(--color-canvas);
     overflow-x: hidden;
   }
 
   body {
     font-family: var(--font-sans);
     font-optical-sizing: auto;
-    color: var(--text-primary);
-    background-color: var(--surface-primary);
     overflow-x: hidden;
   }
 
@@ -153,9 +132,9 @@
 .rf-skeleton {
   background: linear-gradient(
     90deg,
-    var(--surface-secondary) 25%,
-    var(--surface-primary) 50%,
-    var(--surface-secondary) 75%
+    var(--color-surface-subtle) 25%,
+    var(--color-line) 50%,
+    var(--color-surface-subtle) 75%
   );
   background-size: 200% 100%;
   animation: rf-shimmer 1.6s var(--ease-rf) infinite;

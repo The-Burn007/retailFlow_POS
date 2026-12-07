@@ -163,9 +163,9 @@ export function SalesTrendChart({
       >
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#6B352A" stopOpacity="0.2" />
-            <stop offset="55%" stopColor="#FFF1A6" stopOpacity="0.45" />
-            <stop offset="100%" stopColor="#FFF1A6" stopOpacity="0.04" />
+            <stop offset="0%" stopColor="#6B352A" stopOpacity="0.22" />
+            <stop offset="55%" stopColor="#FFF1A6" stopOpacity="0.34" />
+            <stop offset="100%" stopColor="#FFF1A6" stopOpacity="0" />
           </linearGradient>
         </defs>
 
@@ -177,7 +177,7 @@ export function SalesTrendChart({
               y1={tick.y}
               x2={chart.width - chart.padRight}
               y2={tick.y}
-              stroke="#E8DFD3"
+              stroke="#EAE2D6"
               strokeWidth={1}
               strokeDasharray={idx === 0 ? undefined : '4 4'}
             />
@@ -185,7 +185,7 @@ export function SalesTrendChart({
               x={chart.padLeft - 10}
               y={tick.y + 4}
               textAnchor="end"
-              fill="#6D564E"
+              fill="#6A5B56"
               fontSize="11"
               className="rf-tabular"
             >
@@ -291,9 +291,9 @@ export function SalesTrendChart({
                 x={pt.x}
                 y={chart.baselineY + 22}
                 textAnchor="middle"
-                fill={isActive || isLatest ? '#2C1A16' : '#6D564E'}
+                fill={isActive || isLatest ? '#231917' : '#6A5B56'}
                 fontSize="12"
-                fontWeight={isActive || isLatest ? 700 : 500}
+                fontWeight={isActive || isLatest ? 600 : 500}
               >
                 {pt.shortLabel}
               </text>
@@ -302,7 +302,7 @@ export function SalesTrendChart({
         })}
       </svg>
 
-      {/* Rich floating Clay Brown tooltip with Soft Butter figure */}
+      {/* Rich floating Espresso tooltip with Soft Butter figure */}
       <AnimatePresence>
         {activePoint ? (
           <motion.div
@@ -311,7 +311,7 @@ export function SalesTrendChart({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 2, scale: 0.96 }}
             transition={{ duration: 0.14, ease: RF_EASE }}
-            className="pointer-events-none absolute top-1 z-10 rounded-[10px] bg-brand border border-highlight/30 text-highlight rf-popover-shadow px-3.5 py-2.5 text-xs"
+            className="pointer-events-none absolute top-1 z-10 rounded-[10px] bg-ink text-white rf-popover-shadow px-3.5 py-2.5 text-xs"
             style={{
               left: `clamp(12px, ${(activePoint.x / chart.width) * 100}%, calc(100% - 156px))`,
               transform:
@@ -322,13 +322,13 @@ export function SalesTrendChart({
                     : 'translateX(-50%)',
             }}
           >
-            <p className="font-medium text-highlight/80">
+            <p className="font-medium text-white/75">
               {activePoint.shortLabel} · {activePoint.monthKey.slice(0, 4)}
             </p>
             <p className="mt-0.5 text-sm font-bold text-highlight rf-tabular">
               {formatEurCents(activePoint.totalCents, locale)}
             </p>
-            <p className="text-[11px] text-highlight/75 rf-tabular">
+            <p className="text-[11px] text-white/70 rf-tabular">
               {activePoint.salesCount} {ticketsWord}
             </p>
           </motion.div>

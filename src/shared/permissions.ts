@@ -23,7 +23,11 @@ export type Permission =
   | 'activity:view_all'
   | 'activity:view_self'
   | 'shop:update'
-  | 'settings:manage';
+  | 'settings:manage'
+  | 'tax:manage'
+  | 'tax:reports'
+  | 'invoices:manage'
+  | 'supplier_purchases:manage';
 
 const CASHIER_PERMISSIONS: readonly Permission[] = [
   'pos:operate',
@@ -57,6 +61,10 @@ const OWNER_PERMISSIONS: readonly Permission[] = [
   'activity:view_all',
   'shop:update',
   'settings:manage',
+  'tax:manage',
+  'tax:reports',
+  'invoices:manage',
+  'supplier_purchases:manage',
 ];
 
 export const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {

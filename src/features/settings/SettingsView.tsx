@@ -6,6 +6,7 @@ import {
   Cpu,
   KeyRound,
   Palette,
+  Receipt,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -25,8 +26,9 @@ import { SelectField, TextField } from '../../components/ui/Input.tsx';
 import { ToastNotice, type NoticeTone } from '../../components/ui/Toast.tsx';
 import { DesignSystemView } from '../design-system/DesignSystemView.tsx';
 import { HardwareDevicesPanel } from './HardwareDevicesPanel.tsx';
+import { TaxSettingsPanel } from './TaxSettingsPanel.tsx';
 
-export type SettingsTab = 'general' | 'hardware' | 'design-system';
+export type SettingsTab = 'general' | 'tax' | 'hardware' | 'design-system';
 
 interface SettingsViewProps {
   cachedProductsCount: number;
@@ -260,10 +262,19 @@ export function SettingsView({
         >
           {(
             [
-              { id: 'general', label: t.settings.tabGeneral, icon: Store },
-              { id: 'hardware', label: t.settings.tabHardware, icon: Cpu },
-              { id: 'design-system', label: t.settings.tabDesignSystem, icon: Palette },
-            ] as const
+              { id: 'general' as const, label: t.settings.tabGeneral, icon: Store },
+              ...(isAuthenticated && can('tax:manage')
+                ? [
+                    {
+                      id: 'tax' as const,
+                      label: locale === 'es' ? 'IVA y Fiscalidad' : 'Tax & VAT',
+                      icon: Receipt,
+                    },
+                  ]
+                : []),
+              { id: 'hardware' as const, label: t.settings.tabHardware, icon: Cpu },
+              { id: 'design-system' as const, label: t.settings.tabDesignSystem, icon: Palette },
+            ]
           ).map((tab) => {
             const Icon = tab.icon;
             const selected = activeTab === tab.id;
@@ -275,7 +286,7 @@ export function SettingsView({
                 aria-selected={selected}
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                  selected ? 'text-highlight font-bold' : 'text-ink-muted hover:text-brand'
+                  selected ? 'text-white' : 'text-ink-muted hover:text-brand'
                 }`}
               >
                 {selected ? (
@@ -304,6 +315,8 @@ export function SettingsView({
 
       {activeTab === 'design-system' ? (
         <DesignSystemView />
+      ) : activeTab === 'tax' ? (
+        <TaxSettingsPanel />
       ) : activeTab === 'hardware' ? (
         <HardwareDevicesPanel />
       ) : (
@@ -311,7 +324,7 @@ export function SettingsView({
           <div className="lg:col-span-7 space-y-6">
             <Card title={t.settings.shopProfileTitle}>
               {!canUpdateShop ? (
-                <div className="mb-4 rounded-[10px] bg-highlight-soft border border-highlight-border px-4 py-3 text-xs text-highlight-ink">
+                <div className="mb-4 rounded-[10px] bg-highlight border border-highlight-border px-4 py-3 text-xs text-highlight-ink">
                   {t.settings.shopOwnerOnlyNote}
                 </div>
               ) : null}
@@ -460,7 +473,7 @@ export function SettingsView({
               subtitle={t.settings.offlineSectionBody}
             >
               {recoveredInFlightCount > 0 ? (
-                <div className="mb-4 rounded-[10px] bg-highlight-soft border border-highlight-border px-3.5 py-2.5 text-xs text-highlight-ink">
+                <div className="mb-4 rounded-[10px] bg-highlight border border-highlight-border px-3.5 py-2.5 text-xs text-highlight-ink">
                   {t.settings.offlineCrashRecoveredNote} ({recoveredInFlightCount})
                 </div>
               ) : null}

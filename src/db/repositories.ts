@@ -65,6 +65,26 @@ export {
   getReportsOverview,
   getEnrichedDashboardSummary,
 } from './management-repositories.ts';
+export {
+  getShopTaxConfiguration,
+  updateShopTaxConfiguration,
+  seedInitialSpanishCategories,
+  listCategoriesWithTaxStats,
+  updateCategoryTaxConfig,
+  listProductTaxOverrides,
+  upsertProductTaxOverride,
+  deleteProductTaxOverride,
+  listTaxConfigurationHistory,
+  computeLiveSaleTaxIfActive,
+  listSupplierPurchases,
+  createSupplierPurchase,
+  updateSupplierPurchaseStatus,
+  listInvoices,
+  getInvoiceById,
+  issueFullInvoice,
+  issueCorrectionInvoice,
+  getSpanishTaxReport,
+} from './tax-repositories.ts';
 import { getEnrichedDashboardSummary } from './management-repositories.ts';
 import type {
   ActivityLogRecord,

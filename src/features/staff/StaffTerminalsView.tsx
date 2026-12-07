@@ -411,7 +411,7 @@ export function StaffTerminalsView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold text-brand tracking-tight leading-tight">
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
             {t.staff.title}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.staff.subtitle}</p>
@@ -420,7 +420,7 @@ export function StaffTerminalsView({
         <div
           role="tablist"
           aria-label={t.staff.title}
-          className="inline-flex items-center p-1 rounded-[10px] bg-surface border border-line rf-card-shadow"
+          className="inline-flex items-center p-1 rounded-[10px] bg-surface border border-line"
         >
           <button
             type="button"
@@ -428,9 +428,7 @@ export function StaffTerminalsView({
             aria-selected={activeTab === 'team'}
             onClick={() => setActiveTab('team')}
             className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              activeTab === 'team'
-                ? 'bg-brand text-highlight font-bold rf-brand-shadow'
-                : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
+              activeTab === 'team' ? 'bg-brand text-white' : 'text-ink-muted hover:text-ink'
             }`}
           >
             <Users className="w-4 h-4" aria-hidden="true" />
@@ -442,9 +440,7 @@ export function StaffTerminalsView({
             aria-selected={activeTab === 'permissions'}
             onClick={() => setActiveTab('permissions')}
             className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              activeTab === 'permissions'
-                ? 'bg-brand text-highlight font-bold rf-brand-shadow'
-                : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
+              activeTab === 'permissions' ? 'bg-brand text-white' : 'text-ink-muted hover:text-ink'
             }`}
           >
             <Shield className="w-4 h-4" aria-hidden="true" />
@@ -456,9 +452,7 @@ export function StaffTerminalsView({
             aria-selected={activeTab === 'activity'}
             onClick={() => setActiveTab('activity')}
             className={`min-h-10 px-3.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              activeTab === 'activity'
-                ? 'bg-brand text-highlight font-bold rf-brand-shadow'
-                : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
+              activeTab === 'activity' ? 'bg-brand text-white' : 'text-ink-muted hover:text-ink'
             }`}
           >
             <Activity className="w-4 h-4" aria-hidden="true" />
@@ -485,7 +479,7 @@ export function StaffTerminalsView({
           label={t.staff.kpiManagers}
           value={String(staffStats.managers)}
           icon={<UserCheck className="w-5 h-5" />}
-          tone="highlight"
+          tone="neutral"
         />
         <KpiCard
           label={t.staff.kpiCashiers}
@@ -504,7 +498,7 @@ export function StaffTerminalsView({
       ) : null}
 
       {isAuthenticated && !canManageStaff ? (
-        <div className="rounded-[12px] bg-highlight-soft border border-highlight-border px-4 py-3 text-xs text-highlight-ink">
+        <div className="rounded-[12px] bg-highlight border border-highlight-border px-4 py-3 text-xs text-highlight-ink">
           {t.staff.managerReadOnlyNote}
         </div>
       ) : null}
@@ -705,11 +699,11 @@ export function StaffTerminalsView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="border-b border-line bg-surface-subtle text-xs text-ink-muted">
-                  <th className="py-2.5 px-3 font-semibold">{t.staff.permissionsColCapability}</th>
+                <tr className="border-b border-line text-xs text-ink-muted">
+                  <th className="py-2.5 pr-4 font-semibold">{t.staff.permissionsColCapability}</th>
                   <th className="py-2.5 px-4 font-semibold text-center">{t.auth.roleOwner}</th>
                   <th className="py-2.5 px-4 font-semibold text-center">{t.auth.roleManager}</th>
-                  <th className="py-2.5 px-4 font-semibold text-center">{t.auth.roleCashier}</th>
+                  <th className="py-2.5 pl-4 font-semibold text-center">{t.auth.roleCashier}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -772,11 +766,11 @@ export function StaffTerminalsView({
                     onChange={(e) => setActivitySearch(e.target.value)}
                     placeholder={t.staff.activitySearchPlaceholder}
                     aria-label={t.staff.activitySearchPlaceholder}
-                    className="min-h-9 pl-8 pr-3 py-1 rounded-[10px] border border-line bg-surface text-xs text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    className="min-h-9 pl-8 pr-3 py-1 rounded-[10px] border border-line bg-surface-subtle text-xs text-ink placeholder:text-ink-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                   />
                 </div>
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="sm"
                   disabled={loadingLogs}
                   onClick={() => void loadActivityLogs()}
@@ -809,11 +803,11 @@ export function StaffTerminalsView({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-line-strong bg-surface-subtle text-xs text-brand">
-                    <th className="py-2.5 px-3 font-bold">{t.staff.activityColTime}</th>
-                    <th className="py-2.5 px-3 font-bold">{t.staff.activityColActor}</th>
-                    <th className="py-2.5 px-3 font-bold">{t.staff.activityColAction}</th>
-                    <th className="py-2.5 px-3 font-bold">{t.staff.activityColTarget}</th>
+                  <tr className="border-b border-line text-xs text-ink-muted">
+                    <th className="py-2.5 pr-4 font-semibold">{t.staff.activityColTime}</th>
+                    <th className="py-2.5 pr-4 font-semibold">{t.staff.activityColActor}</th>
+                    <th className="py-2.5 pr-4 font-semibold">{t.staff.activityColAction}</th>
+                    <th className="py-2.5 font-semibold">{t.staff.activityColTarget}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">

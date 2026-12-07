@@ -5,12 +5,16 @@ import type {
   CashShiftMovementRecord,
   CashShiftRecord,
   CategoryRecord,
+  CategoryTaxSummaryRecord,
   CsvImportResult,
   DashboardSummary,
+  FullInvoiceRecord,
   PaginatedResult,
   PaymentAttemptStatus,
   PaymentLegMethod,
+  PriceInputMode,
   ProductRecord,
+  ProductTaxOverrideRecord,
   RefundMethod,
   RefundRecord,
   ReportCsvDataset,
@@ -18,17 +22,27 @@ import type {
   ReportsOverviewResponse,
   SalePaymentRecord,
   SaleRecord,
+  SaleTaxSnapshot,
   SessionInfo,
   ShopProfile,
+  ShopTaxConfiguration,
+  SpanishTaxReportResponse,
+  SpanishVatRegime,
   StaffMember,
   StaffRole,
   StockCountRecord,
   StockMovementRecord,
   StockValuationSummary,
+  SupplierPurchasePaymentStatus,
+  SupplierPurchaseRecord,
   SupplierRecord,
+  SupplierVatDeductibilityStatus,
   SupportedLocale,
   SuspendedSaleRecord,
   SyncOperationAck,
+  TaxConfigurationHistoryRecord,
+  TaxTreatment,
+  TaxVerificationStatus,
   TerminalRecord,
   TerminalStatus,
   UnitOfMeasure,
@@ -1103,4 +1117,258 @@ export const apiClient = {
     }
     return parseResponse<SyncOperationAck>(response);
   },
+
+  // ===========================================================================
+  // Phase 01: Spanish VAT Configuration, Category/Product Tax, Domestic
+  // Supplier Purchases, Full Invoicing & Spanish Tax Reporting (OWNER ONLY)
+  // ===========================================================================
+
+  getTaxConfig(token: string) {
+    return requestJson<ShopTaxConfiguration>('/api/tax/config', token);
+  },
+
+  updateTaxConfig(
+    token: string,
+    payload: {
+      regime?: SpanishVatRegime;
+      priceInputMode?: PriceInputMode;
+      liveCheckoutTaxEnabled?: boolean;
+      invoicingEnabled?: boolean;
+      sellerLegalName?: string;
+      sellerTaxId?: string;
+      sellerAddressLine?: string;
+      sellerCity?: string;
+      sellerPostalCode?: string;
+      defaultInvoiceSeries?: string;
+      rectificativeInvoiceSeries?: string;
+      effectiveDate?: string | null;
+      confirmFutureTransactions?: boolean;
+      reason?: string;
+      notes?: string;
+    }
+  ) {
+    return requestJson<ShopTaxConfiguration>('/api/tax/config', token, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  seedInitialSpanishCategories(token: string) {
+    return requestJson<{ createdCount: number; categories: CategoryTaxSummaryRecord[] }>(
+      '/api/tax/categories/seed-defaults',
+      token,
+      { method: 'POST' }
+    );
+  },
+
+  listTaxCategories(token: string) {
+    return requestJson<CategoryTaxSummaryRecord[]>('/api/tax/categories', token);
+  },
+
+  updateCategoryTaxConfig(
+    token: string,
+    categoryId: number,
+    payload: {
+      name?: string;
+      description?: string;
+      isActive?: boolean;
+      taxTreatment: TaxTreatment;
+      vatRateBps: number | null;
+      recargoRateBps?: number | null;
+      taxEffectiveFrom?: string | null;
+      taxEffectiveTo?: string | null;
+      taxVerificationStatus: TaxVerificationStatus;
+      reason?: string;
+    }
+  ) {
+    return requestJson<CategoryRecord>(`/api/tax/categories/${categoryId}`, token, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listProductTaxOverrides(token: string) {
+    return requestJson<ProductTaxOverrideRecord[]>('/api/tax/product-overrides', token);
+  },
+
+  upsertProductTaxOverride(
+    token: string,
+    productId: number,
+    payload: {
+      taxTreatment: TaxTreatment;
+      vatRateBps: number | null;
+      recargoRateBps?: number | null;
+      effectiveFrom?: string | null;
+      effectiveTo?: string | null;
+      isActive?: boolean;
+      verificationStatus: TaxVerificationStatus;
+      reason?: string;
+    }
+  ) {
+    return requestJson<ProductTaxOverrideRecord>(
+      `/api/tax/product-overrides/${productId}`,
+      token,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  deleteProductTaxOverride(token: string, productId: number) {
+    return requestJson<void>(`/api/tax/product-overrides/${productId}`, token, {
+      method: 'DELETE',
+    });
+  },
+
+  listTaxHistory(token: string, limit = 50) {
+    return requestJson<TaxConfigurationHistoryRecord[]>(
+      `/api/tax/history?limit=${limit}`,
+      token
+    );
+  },
+
+  previewSaleTax(
+    token: string,
+    payload: {
+      priceInputMode?: PriceInputMode;
+      cartDiscountCents?: number;
+      includeRecargo?: boolean;
+      asOfDate?: string | null;
+      lines: Array<{
+        productId: number;
+        quantity: number;
+        unitPriceCents?: number;
+        lineDiscountCents?: number;
+      }>;
+    }
+  ) {
+    return requestJson<SaleTaxSnapshot>('/api/tax/preview', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listSupplierPurchases(token: string) {
+    return requestJson<SupplierPurchaseRecord[]>('/api/supplier-purchases', token);
+  },
+
+  createSupplierPurchase(
+    token: string,
+    payload: {
+      idempotencyKey?: string;
+      supplierId?: number | null;
+      supplierName: string;
+      supplierTaxId: string;
+      supplierAddress?: string;
+      supplierInvoiceNumber: string;
+      invoiceDate: string;
+      vatDeductibleStatus?: SupplierVatDeductibilityStatus;
+      paymentStatus?: SupplierPurchasePaymentStatus;
+      documentReference?: string;
+      notes?: string;
+      lines: Array<{
+        productId?: number | null;
+        description: string;
+        sku?: string;
+        quantity: number;
+        unitCostCents: number;
+        vatRateBps: number;
+        recargoApplicable: boolean;
+        recargoRateBps?: number;
+      }>;
+    }
+  ) {
+    return requestJson<{ purchase: SupplierPurchaseRecord; idempotentReplay: boolean }>(
+      '/api/supplier-purchases',
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  updateSupplierPurchaseStatus(
+    token: string,
+    purchaseId: number,
+    payload: {
+      paymentStatus?: SupplierPurchasePaymentStatus;
+      vatDeductibleStatus?: SupplierVatDeductibilityStatus;
+    }
+  ) {
+    return requestJson<SupplierPurchaseRecord>(`/api/supplier-purchases/${purchaseId}`, token, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listInvoices(token: string) {
+    return requestJson<FullInvoiceRecord[]>('/api/invoices', token);
+  },
+
+  getInvoiceById(token: string, invoiceId: number) {
+    return requestJson<FullInvoiceRecord>(`/api/invoices/${invoiceId}`, token);
+  },
+
+  issueFullInvoice(
+    token: string,
+    payload: {
+      idempotencyKey?: string;
+      saleId?: number | null;
+      invoiceSeries?: string;
+      invoiceDate?: string;
+      customerLegalName: string;
+      customerTaxId?: string;
+      customerBillingAddress?: string;
+      cartDiscountCents?: number;
+      includeRecargo?: boolean;
+      lines?: Array<{
+        productId: number;
+        description?: string;
+        quantity: number;
+        unitPriceCents?: number;
+        lineDiscountCents?: number;
+      }>;
+    }
+  ) {
+    return requestJson<{ invoice: FullInvoiceRecord; idempotentReplay: boolean }>(
+      '/api/invoices',
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  issueRectificativeInvoice(
+    token: string,
+    originalInvoiceId: number,
+    payload: {
+      idempotencyKey?: string;
+      refundId?: number | null;
+      invoiceSeries?: string;
+      invoiceDate?: string;
+      correctionReason: string;
+    }
+  ) {
+    return requestJson<{ invoice: FullInvoiceRecord; idempotentReplay: boolean }>(
+      `/api/invoices/${originalInvoiceId}/rectify`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  getSpanishTaxReport(token: string, params: { dateFrom?: string; dateTo?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params.dateTo) qs.set('dateTo', params.dateTo);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<SpanishTaxReportResponse>(`/api/reports/tax${suffix}`, token);
+  },
 };
+

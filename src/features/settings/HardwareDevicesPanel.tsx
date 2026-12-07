@@ -624,8 +624,8 @@ export function HardwareDevicesPanel() {
       ) : null}
 
       {/* Strict Simulated vs. Physical Separation Banner */}
-      <div className="rounded-[12px] border border-highlight-border bg-highlight-soft px-4 py-3 text-xs text-highlight-ink flex items-start gap-2.5">
-        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-brand" aria-hidden="true" />
+      <div className="rounded-[12px] border border-highlight-border bg-highlight px-4 py-3 text-xs text-highlight-ink flex items-start gap-2.5">
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
         <span>
           {isProdClient ? t.hardware.productionSimDisabledNotice : t.hardware.separationBanner}
         </span>
@@ -633,28 +633,28 @@ export function HardwareDevicesPanel() {
 
       {/* Summary Status KPI Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-[12px] border border-brand bg-brand text-highlight rf-brand-shadow p-4">
-          <p className="text-xs text-highlight/85 font-semibold">{t.hardware.summarySimulated}</p>
-          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-highlight">
+        <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
+          <p className="text-xs text-ink-muted font-medium">{t.hardware.summarySimulated}</p>
+          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-brand">
             {summary.simulatedCount}
           </p>
         </div>
         <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
-          <p className="text-xs text-ink-muted font-semibold">
+          <p className="text-xs text-ink-muted font-medium">
             {t.hardware.summaryPhysicalConnected}
           </p>
-          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-ink">
+          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-accent-ink">
             {summary.physicallyConnectedCount}
           </p>
         </div>
-        <div className="rounded-[12px] border border-highlight-border bg-highlight text-brand rf-card-shadow p-4">
-          <p className="text-xs text-brand/85 font-semibold">{t.hardware.summaryPhysicalTested}</p>
-          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-brand">
+        <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
+          <p className="text-xs text-ink-muted font-medium">{t.hardware.summaryPhysicalTested}</p>
+          <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-ink">
             {summary.physicallyTestedCount}
           </p>
         </div>
         <div className="rounded-[12px] border border-line bg-surface rf-card-shadow p-4">
-          <p className="text-xs text-ink-muted font-semibold">{t.hardware.summaryAwaitingHardware}</p>
+          <p className="text-xs text-ink-muted font-medium">{t.hardware.summaryAwaitingHardware}</p>
           <p className="mt-1.5 font-heading text-2xl font-bold rf-tabular text-status-warn">
             {summary.awaitingPhysicalHardwareCount}
           </p>
@@ -1078,7 +1078,7 @@ export function HardwareDevicesPanel() {
                       <p className="text-xs font-semibold text-ink">
                         {t.hardware.printerPreviewLabel}
                       </p>
-                      <pre className="rounded-[10px] border border-line bg-brand-deep text-highlight p-3.5 text-[11px] font-mono overflow-x-auto leading-snug">
+                      <pre className="rounded-[10px] border border-line bg-sidebar text-white p-3.5 text-[11px] font-mono overflow-x-auto leading-snug">
                         {lastPrintResult.escPosPreviewText}
                       </pre>
                     </div>

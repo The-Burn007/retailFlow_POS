@@ -19,15 +19,15 @@ export function TextField({
 
   return (
     <div className="space-y-1.5">
-      <label htmlFor={id} className="block text-sm font-semibold text-ink">
+      <label htmlFor={id} className="block text-sm font-medium text-ink">
         {label}
       </label>
       <input
         id={id}
         aria-invalid={error ? 'true' : undefined}
         aria-describedby={describedById}
-        className={`w-full min-h-11 rounded-[10px] border bg-white px-3.5 py-2 text-sm text-ink placeholder:text-ink-muted/75 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${
-          error ? 'border-status-danger' : 'border-line-strong hover:border-brand/60'
+        className={`w-full min-h-11 rounded-[10px] border bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-ink-muted/70 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${
+          error ? 'border-status-danger' : 'border-line hover:border-line-strong'
         } ${className}`}
         {...rest}
       />
@@ -63,13 +63,13 @@ export function SelectField({
 
   return (
     <div className="space-y-1.5">
-      <label htmlFor={id} className="block text-sm font-semibold text-ink">
+      <label htmlFor={id} className="block text-sm font-medium text-ink">
         {label}
       </label>
       <select
         id={id}
         aria-describedby={hintId}
-        className={`w-full min-h-11 rounded-[10px] border border-line-strong bg-white px-3.5 py-2 text-sm text-ink transition-colors duration-150 hover:border-brand/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${className}`}
+        className={`w-full min-h-11 rounded-[10px] border border-line bg-surface px-3.5 py-2 text-sm text-ink transition-colors duration-150 hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 ${className}`}
         {...rest}
       >
         {options.map((opt) => (

@@ -7,6 +7,29 @@ import {
   computeCashVarianceCents,
   computeExpectedClosingCashCents,
 } from '../../src/shared/reporting.ts';
+import {
+  buildSpanishTaxReport,
+  calculateRefundTaxFromSaleSnapshot,
+  calculateSaleTax,
+  calculateSupplierPurchaseLine,
+  extractSaleTaxSnapshot,
+  resolveProductTaxClassification,
+  TaxCalculationError,
+} from '../../src/shared/tax-engine.ts';
+import {
+  INITIAL_SPANISH_CATEGORIES,
+  type CategoryTaxSummaryRecord,
+  type FullInvoiceRecord,
+  type InvoiceLineSnapshot,
+  type ProductTaxOverrideRecord,
+  type SaleTaxSnapshot,
+  type ShopTaxConfiguration,
+  type SupplierPurchaseRecord,
+  type SupplierVatDeductibilityStatus,
+  type TaxConfigurationHistoryRecord,
+  type TaxRateBucketBreakdown,
+  type VeriFactuReadinessMetadata,
+} from '../../src/shared/tax-types.ts';
 import type {
   ActivityLogRecord,
   CashShiftMovementRecord,
@@ -215,6 +238,158 @@ export function createInMemoryRepos(): {
   let nextRefundItemId = 1;
   let nextShiftId = 1;
   let nextShiftMovementId = 1;
+
+  // Phase 01 Spanish VAT in-memory stores
+  let shopTaxConfig: ShopTaxConfiguration = {
+    id: 1,
+    shopId: 1,
+    territory: 'mainland_spain',
+    businessStructure: 'autonomo',
+    regime: 'not_confirmed',
+    priceInputMode: 'vat_inclusive',
+    liveCheckoutTaxEnabled: false,
+    invoicingEnabled: false,
+    verifactuEnabled: false,
+    sellerLegalName: '',
+    sellerTaxId: '',
+    sellerAddressLine: '',
+    sellerCity: '',
+    sellerPostalCode: '',
+    defaultInvoiceSeries: 'F',
+    rectificativeInvoiceSeries: 'R',
+    regimeEffectiveDate: null,
+    regimeConfirmedAt: null,
+    regimeConfirmedByStaffId: null,
+    regimeConfirmedByEmail: '',
+    configVersion: 1,
+    notes: '',
+    updatedByStaffId: null,
+    updatedByEmail: '',
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  const taxHistoryList: TaxConfigurationHistoryRecord[] = [];
+  const productOverridesList: ProductTaxOverrideRecord[] = [];
+  const supplierPurchasesList: SupplierPurchaseRecord[] = [];
+  const invoicesList: FullInvoiceRecord[] = [];
+  const invoiceSequenceMap = new Map<string, number>();
+  const invoiceSeqLocks = new Map<string, Promise<void>>();
+  let nextTaxHistoryId = 1;
+  let nextProductOverrideId = 1;
+  let nextSupplierPurchaseId = 1;
+  let nextSupplierPurchaseItemId = 1;
+  let nextInvoiceId = 1;
+
+  const PHASE_01_VERIFACTU_METADATA: VeriFactuReadinessMetadata = {
+    status: 'inactive_phase_01',
+    aeatSubmissionEnabled: false,
+    qrGenerationEnabled: false,
+    recordSigningEnabled: false,
+    chainHashPlaceholder: null,
+    note: 'Phase 01 readiness metadata only. AEAT/VERI*FACTU signing, hash chaining, QR codes, and transmission are intentionally disabled.',
+  };
+
+  async function withInvoiceSeriesLock<T>(series: string, fn: () => Promise<T>): Promise<T> {
+    const key = series.toUpperCase();
+    const prev = invoiceSeqLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    invoiceSeqLocks.set(key, prev.then(() => next));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  function recordTaxHistoryInMemory(params: {
+    changeType: TaxConfigurationHistoryRecord['changeType'];
+    targetId: string;
+    previousState: Record<string, unknown> | null;
+    newState: Record<string, unknown>;
+    reason?: string;
+    effectiveDate?: string | null;
+    actor: { staffId: number | null; email: string; role: string };
+  }) {
+    taxHistoryList.unshift({
+      id: nextTaxHistoryId++,
+      shopId: shop.id,
+      changeType: params.changeType,
+      targetId: params.targetId,
+      effectiveDate: params.effectiveDate ?? null,
+      previousState: params.previousState,
+      newState: params.newState,
+      reason: (params.reason ?? '').trim(),
+      actorStaffId: params.actor.staffId,
+      actorEmail: params.actor.email,
+      actorRole: params.actor.role,
+      createdAt: nowIso(),
+    });
+  }
+
+  function isRatedTreatmentInMemory(treatment: string): boolean {
+    return (
+      treatment === 'standard' ||
+      treatment === 'reduced' ||
+      treatment === 'super_reduced' ||
+      treatment === 'other_rate'
+    );
+  }
+
+  function validateTaxClassificationInputInMemory(input: {
+    taxTreatment: string;
+    vatRateBps: number | null;
+    recargoRateBps: number | null;
+    verificationStatus: string;
+    effectiveFrom?: string | null;
+    effectiveTo?: string | null;
+  }) {
+    if (input.vatRateBps !== null && (input.vatRateBps < 0 || input.vatRateBps > 10000)) {
+      throw new DomainConflictError(
+        'VAT rate must be between 0% and 100% (0..10000 bps).',
+        'INVALID_TAX_RATE',
+        400
+      );
+    }
+    if (
+      input.recargoRateBps !== null &&
+      (input.recargoRateBps < 0 || input.recargoRateBps > 10000)
+    ) {
+      throw new DomainConflictError(
+        'Recargo rate must be between 0% and 100% (0..10000 bps).',
+        'INVALID_TAX_RATE',
+        400
+      );
+    }
+    if (isRatedTreatmentInMemory(input.taxTreatment) && input.vatRateBps === null) {
+      throw new DomainConflictError(
+        `A VAT rate (in basis points) is required when tax treatment is "${input.taxTreatment}".`,
+        'MISSING_VAT_RATE',
+        400
+      );
+    }
+    if (input.taxTreatment === 'unclassified' && input.verificationStatus === 'verified') {
+      throw new DomainConflictError(
+        'An unclassified item cannot be marked as verified.',
+        'INVALID_VERIFICATION_STATUS',
+        400
+      );
+    }
+    if (
+      input.effectiveFrom &&
+      input.effectiveTo &&
+      Date.parse(input.effectiveTo) < Date.parse(input.effectiveFrom)
+    ) {
+      throw new DomainConflictError(
+        'Effective end date cannot be earlier than effective start date.',
+        'INVALID_EFFECTIVE_WINDOW',
+        400
+      );
+    }
+  }
 
   async function withTerminalShiftLock<T>(terminalId: number, fn: () => Promise<T>): Promise<T> {
     const prev = terminalShiftLocks.get(terminalId) ?? Promise.resolve();
@@ -703,6 +878,15 @@ export function createInMemoryRepos(): {
         slug,
         description: input.description?.trim() ?? '',
         isActive: input.isActive ?? true,
+        taxTreatment: 'unclassified',
+        vatRateBps: null,
+        recargoRateBps: null,
+        taxEffectiveFrom: null,
+        taxEffectiveTo: null,
+        taxVerificationStatus: 'unverified',
+        taxUpdatedAt: null,
+        taxUpdatedByStaffId: null,
+        taxUpdatedByEmail: '',
         createdAt: nowIso(),
         updatedAt: nowIso(),
       };
@@ -1389,9 +1573,25 @@ export function createInMemoryRepos(): {
         resolvedLines.map((l) => ({ unitPriceCents: l.unitPriceCents, quantity: l.quantity }))
       );
 
+      // Compute Spanish VAT snapshot ONLY when OWNER has explicitly confirmed regime and enabled live checkout tax
+      const occurredAtDate = new Date();
+      const liveTaxSnapshot = await repos.computeLiveSaleTaxIfActive({
+        shopId: shop.id,
+        items: resolvedLines.map((line) => ({
+          productId: line.product.id,
+          quantity: line.quantity,
+          unitPriceCents: line.unitPriceCents,
+        })),
+        asOfIso: occurredAtDate.toISOString(),
+      });
+
+      const finalTotalCents = liveTaxSnapshot
+        ? liveTaxSnapshot.totalPayableCents
+        : totals.totalCents;
+
       const id = nextSaleId++;
-      const now = nowIso();
-      const year = new Date().getUTCFullYear();
+      const now = occurredAtDate.toISOString();
+      const year = occurredAtDate.getUTCFullYear();
       const saleNumber = `RF-${year}-${String(id).padStart(6, '0')}`;
 
       const items: SaleItemRecord[] = resolvedLines.map((line, idx) => ({
@@ -1409,8 +1609,12 @@ export function createInMemoryRepos(): {
         variationNameSnapshot: line.variation?.name ?? '',
         quantity: line.quantity,
         unitPriceCents: line.unitPriceCents,
-        lineTotalCents: totals.lines[idx].lineTotalCents,
-        taxAllocationSnapshot: null,
+        lineTotalCents: liveTaxSnapshot
+          ? liveTaxSnapshot.lines[idx].totalLineCents
+          : totals.lines[idx].lineTotalCents,
+        taxAllocationSnapshot: liveTaxSnapshot
+          ? (liveTaxSnapshot.lines[idx] as unknown as Record<string, unknown>)
+          : null,
       }));
 
       const sale: SaleRecord = {
@@ -1425,15 +1629,17 @@ export function createInMemoryRepos(): {
         status: 'open',
         currencyCode: 'EUR',
         subtotalCents: totals.subtotalCents,
-        totalCents: totals.totalCents,
+        totalCents: finalTotalCents,
         paidCents: 0,
-        remainingDueCents: totals.totalCents,
+        remainingDueCents: finalTotalCents,
         paymentMethod: 'cash',
         cashTenderedCents: null,
         changeDueCents: null,
         externalCardReference: null,
         cancellationReason: '',
-        financialBreakdownSnapshot: null,
+        financialBreakdownSnapshot: liveTaxSnapshot
+          ? (liveTaxSnapshot as unknown as Record<string, unknown>)
+          : null,
         fiscalMetadata: null,
         occurredAt: now,
         completedAt: null,
@@ -1777,8 +1983,6 @@ export function createInMemoryRepos(): {
           sale.paidCents = settlement.approvedTotalCents;
           sale.remainingDueCents = 0;
           sale.paymentMethod = deriveSalePaymentMethod(sale.payments);
-          sale.financialBreakdownSnapshot = null;
-          sale.fiscalMetadata = null;
         });
 
         return { sale: cloneSale(sale), idempotentReplay: false };
@@ -2052,6 +2256,19 @@ export function createInMemoryRepos(): {
         const saleNumber = `RF-${year}-${String(saleId).padStart(6, '0')}`;
         const now = nowIso();
 
+        const preservedOfflineTaxSnapshot =
+          input.taxSnapshot &&
+          typeof input.taxSnapshot === 'object' &&
+          !Array.isArray(input.taxSnapshot)
+            ? structuredClone(input.taxSnapshot)
+            : null;
+        const offlineTaxLines = Array.isArray(
+          (preservedOfflineTaxSnapshot as unknown as { lines?: unknown } | null)?.lines
+        )
+          ? (preservedOfflineTaxSnapshot as unknown as { lines: Array<Record<string, unknown>> })
+              .lines
+          : null;
+
         const items: SaleItemRecord[] = input.items.map((line, idx) => {
           const prod = productsList.find((p) => p.id === line.productId)!;
           return {
@@ -2068,7 +2285,7 @@ export function createInMemoryRepos(): {
             quantity: line.quantity,
             unitPriceCents: line.unitPriceCents,
             lineTotalCents: totals.lines[idx].lineTotalCents,
-            taxAllocationSnapshot: null,
+            taxAllocationSnapshot: offlineTaxLines?.[idx] ? structuredClone(offlineTaxLines[idx]) : null,
           };
         });
 
@@ -2110,7 +2327,7 @@ export function createInMemoryRepos(): {
           changeDueCents,
           externalCardReference: null,
           cancellationReason: '',
-          financialBreakdownSnapshot: null,
+          financialBreakdownSnapshot: preservedOfflineTaxSnapshot,
           fiscalMetadata: null,
           occurredAt,
           completedAt: occurredAt,
@@ -2536,6 +2753,18 @@ export function createInMemoryRepos(): {
                 .find((s): s is CashShiftRecord => Boolean(s))
             : undefined;
 
+        const originalSaleTaxSnapshot = extractSaleTaxSnapshot(sale);
+        const refundFiscalMetadata = originalSaleTaxSnapshot
+          ? (calculateRefundTaxFromSaleSnapshot({
+              originalSaleId: sale.id,
+              originalSnapshot: originalSaleTaxSnapshot,
+              refundLines: refundItemsOut.map((ri) => ({
+                productId: ri.productId,
+                quantity: ri.quantity,
+              })),
+            }) as unknown as Record<string, unknown>)
+          : null;
+
         const record: RefundRecord = {
           id: refundId,
           shopId: shop.id,
@@ -2556,7 +2785,7 @@ export function createInMemoryRepos(): {
           reason: input.reason.trim(),
           restockItems: input.restockItems,
           providerReference: (input.providerReference ?? '').trim(),
-          fiscalMetadata: null,
+          fiscalMetadata: refundFiscalMetadata,
           items: refundItemsOut.map((ri) => ({ ...ri, refundId })),
           createdAt: now,
         };
@@ -2893,6 +3122,883 @@ export function createInMemoryRepos(): {
           occurredAt: s.completedAt ?? s.occurredAt,
         })),
       };
+    },
+
+    // =========================================================================
+    // Phase 01: Spanish VAT Configuration, Categories, Overrides, Purchases, Invoices & Reports
+    // =========================================================================
+
+    getShopTaxConfiguration: async () => structuredClone(shopTaxConfig),
+
+    updateShopTaxConfiguration: async (input, actor) => {
+      const previous = structuredClone(shopTaxConfig);
+      const nextRegime = input.regime ?? shopTaxConfig.regime;
+      const regimeChanging = nextRegime !== shopTaxConfig.regime;
+
+      if (regimeChanging && nextRegime !== 'not_confirmed' && !input.confirmFutureTransactions) {
+        throw new DomainConflictError(
+          'Explicit confirmation is required before confirming or changing the Spanish VAT regime. Changes apply strictly to future transactions.',
+          'REGIME_CONFIRMATION_REQUIRED',
+          400
+        );
+      }
+
+      const nextLiveCheckoutTaxEnabled =
+        nextRegime === 'not_confirmed'
+          ? false
+          : (input.liveCheckoutTaxEnabled ?? shopTaxConfig.liveCheckoutTaxEnabled);
+
+      if (input.liveCheckoutTaxEnabled === true && nextRegime === 'not_confirmed') {
+        throw new DomainConflictError(
+          'Live checkout tax cannot be enabled while the VAT regime is not_confirmed.',
+          'REGIME_NOT_CONFIRMED',
+          409
+        );
+      }
+
+      const nextInvoicingEnabled =
+        nextRegime === 'not_confirmed'
+          ? false
+          : (input.invoicingEnabled ?? shopTaxConfig.invoicingEnabled);
+
+      if (input.invoicingEnabled === true && nextRegime === 'not_confirmed') {
+        throw new DomainConflictError(
+          'Full invoicing cannot be enabled while the VAT regime is not_confirmed.',
+          'REGIME_NOT_CONFIRMED',
+          409
+        );
+      }
+
+      const now = nowIso();
+      const regimeEffectiveDate =
+        input.effectiveDate !== undefined
+          ? input.effectiveDate
+          : regimeChanging && nextRegime !== 'not_confirmed'
+            ? now
+            : shopTaxConfig.regimeEffectiveDate;
+
+      shopTaxConfig = {
+        ...shopTaxConfig,
+        regime: nextRegime,
+        priceInputMode: input.priceInputMode ?? shopTaxConfig.priceInputMode,
+        liveCheckoutTaxEnabled: nextLiveCheckoutTaxEnabled,
+        invoicingEnabled: nextInvoicingEnabled,
+        verifactuEnabled: false,
+        configVersion: shopTaxConfig.configVersion + 1,
+        regimeEffectiveDate,
+        regimeConfirmedAt:
+          nextRegime === 'not_confirmed'
+            ? null
+            : regimeChanging
+              ? now
+              : shopTaxConfig.regimeConfirmedAt ?? now,
+        regimeConfirmedByStaffId:
+          nextRegime === 'not_confirmed'
+            ? null
+            : regimeChanging
+              ? actor.staffId
+              : shopTaxConfig.regimeConfirmedByStaffId ?? actor.staffId,
+        regimeConfirmedByEmail:
+          nextRegime === 'not_confirmed'
+            ? ''
+            : regimeChanging
+              ? actor.email
+              : shopTaxConfig.regimeConfirmedByEmail || actor.email,
+        sellerLegalName:
+          input.sellerLegalName !== undefined
+            ? input.sellerLegalName.trim()
+            : shopTaxConfig.sellerLegalName,
+        sellerTaxId:
+          input.sellerTaxId !== undefined
+            ? input.sellerTaxId.trim().toUpperCase()
+            : shopTaxConfig.sellerTaxId,
+        sellerAddressLine:
+          input.sellerAddressLine !== undefined
+            ? input.sellerAddressLine.trim()
+            : shopTaxConfig.sellerAddressLine,
+        sellerCity:
+          input.sellerCity !== undefined ? input.sellerCity.trim() : shopTaxConfig.sellerCity,
+        sellerPostalCode:
+          input.sellerPostalCode !== undefined
+            ? input.sellerPostalCode.trim()
+            : shopTaxConfig.sellerPostalCode,
+        defaultInvoiceSeries:
+          input.defaultInvoiceSeries !== undefined
+            ? input.defaultInvoiceSeries.trim().toUpperCase() || 'F'
+            : shopTaxConfig.defaultInvoiceSeries,
+        rectificativeInvoiceSeries:
+          input.rectificativeInvoiceSeries !== undefined
+            ? input.rectificativeInvoiceSeries.trim().toUpperCase() || 'R'
+            : shopTaxConfig.rectificativeInvoiceSeries,
+        notes: input.notes !== undefined ? input.notes.trim() : shopTaxConfig.notes,
+        updatedByStaffId: actor.staffId,
+        updatedByEmail: actor.email,
+        updatedAt: now,
+      };
+
+      recordTaxHistoryInMemory({
+        changeType: 'regime_config',
+        targetId: String(shopTaxConfig.id),
+        previousState: previous as unknown as Record<string, unknown>,
+        newState: structuredClone(shopTaxConfig) as unknown as Record<string, unknown>,
+        reason: input.reason || 'Shop Spanish VAT configuration updated',
+        effectiveDate: shopTaxConfig.regimeEffectiveDate,
+        actor,
+      });
+
+      return structuredClone(shopTaxConfig);
+    },
+
+    seedInitialSpanishCategories: async () => {
+      const existingSlugs = new Set(categoriesList.map((c) => c.slug));
+      let createdCount = 0;
+      for (const seed of INITIAL_SPANISH_CATEGORIES) {
+        const seedSlug = slugify(seed.name);
+        if (existingSlugs.has(seedSlug)) {
+          continue;
+        }
+        const record: CategoryRecord = {
+          id: nextCategoryId++,
+          shopId: shop.id,
+          parentId: null,
+          name: seed.name,
+          slug: seedSlug,
+          description: seed.description,
+          isActive: true,
+          taxTreatment: 'unclassified',
+          vatRateBps: null,
+          recargoRateBps: null,
+          taxEffectiveFrom: null,
+          taxEffectiveTo: null,
+          taxVerificationStatus: 'unverified',
+          taxUpdatedAt: null,
+          taxUpdatedByStaffId: null,
+          taxUpdatedByEmail: '',
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        };
+        categoriesList.push(record);
+        existingSlugs.add(seedSlug);
+        createdCount += 1;
+      }
+      const categoriesWithStats = await repos.listCategoriesWithTaxStats();
+      return { createdCount, categories: categoriesWithStats };
+    },
+
+    listCategoriesWithTaxStats: async (): Promise<CategoryTaxSummaryRecord[]> => {
+      const asOfIso = nowIso();
+      const overrideByProduct = new Map(productOverridesList.map((o) => [o.productId, o]));
+      return categoriesList.map((cat) => {
+        const matchingProducts = productsList.filter(
+          (p) =>
+            (p.categoryId !== null && p.categoryId === cat.id) ||
+            (p.categoryId === null && p.category.trim().toLowerCase() === cat.name.trim().toLowerCase())
+        );
+        let unverifiedProductCount = 0;
+        let overrideProductCount = 0;
+        for (const p of matchingProducts) {
+          const ov = overrideByProduct.get(p.id) ?? null;
+          if (ov && ov.isActive) overrideProductCount += 1;
+          const resolved = resolveProductTaxClassification({
+            product: p,
+            category: cat,
+            productOverride: ov,
+            asOfIso,
+          });
+          if (!resolved.verified) unverifiedProductCount += 1;
+        }
+        return {
+          ...cat,
+          taxTreatment: cat.taxTreatment ?? 'unclassified',
+          vatRateBps: cat.vatRateBps ?? null,
+          recargoRateBps: cat.recargoRateBps ?? null,
+          taxEffectiveFrom: cat.taxEffectiveFrom ?? null,
+          taxEffectiveTo: cat.taxEffectiveTo ?? null,
+          taxVerificationStatus: cat.taxVerificationStatus ?? 'unverified',
+          taxUpdatedAt: cat.taxUpdatedAt ?? null,
+          taxUpdatedByStaffId: cat.taxUpdatedByStaffId ?? null,
+          taxUpdatedByEmail: cat.taxUpdatedByEmail ?? '',
+          productCount: matchingProducts.length,
+          unverifiedProductCount,
+          overrideProductCount,
+        };
+      });
+    },
+
+    updateCategoryTaxConfig: async (categoryId, input, actor) => {
+      validateTaxClassificationInputInMemory({
+        taxTreatment: input.taxTreatment,
+        vatRateBps: input.vatRateBps,
+        recargoRateBps: input.recargoRateBps,
+        verificationStatus: input.taxVerificationStatus,
+        effectiveFrom: input.taxEffectiveFrom,
+        effectiveTo: input.taxEffectiveTo,
+      });
+
+      const found = categoriesList.find((c) => c.id === categoryId);
+      if (!found) return null;
+
+      const previous = { ...found };
+      const now = nowIso();
+      if (input.name !== undefined) {
+        const nextSlug = slugify(input.name);
+        if (categoriesList.some((c) => c.id !== categoryId && c.slug === nextSlug)) {
+          throw new DomainConflictError(
+            'A category with this name already exists.',
+            'CATEGORY_CONFLICT',
+            409
+          );
+        }
+        found.name = input.name.trim();
+        found.slug = nextSlug;
+      }
+      if (input.description !== undefined) found.description = input.description.trim();
+      if (input.isActive !== undefined) found.isActive = input.isActive;
+      found.taxTreatment = input.taxTreatment;
+      found.vatRateBps = isRatedTreatmentInMemory(input.taxTreatment)
+        ? input.vatRateBps
+        : input.taxTreatment === 'zero_rated' || input.taxTreatment === 'exempt'
+          ? 0
+          : null;
+      found.recargoRateBps = input.recargoRateBps;
+      found.taxEffectiveFrom = input.taxEffectiveFrom ?? null;
+      found.taxEffectiveTo = input.taxEffectiveTo ?? null;
+      found.taxVerificationStatus = input.taxVerificationStatus;
+      found.taxUpdatedAt = now;
+      found.taxUpdatedByStaffId = actor.staffId;
+      found.taxUpdatedByEmail = actor.email;
+      found.updatedAt = now;
+
+      shopTaxConfig.configVersion += 1;
+      shopTaxConfig.updatedAt = now;
+
+      recordTaxHistoryInMemory({
+        changeType: 'category_tax',
+        targetId: String(found.id),
+        previousState: previous as unknown as Record<string, unknown>,
+        newState: { ...found } as unknown as Record<string, unknown>,
+        reason: input.reason || `Category "${found.name}" tax classification updated`,
+        effectiveDate: found.taxEffectiveFrom ?? now,
+        actor,
+      });
+
+      const all = await repos.listCategoriesWithTaxStats();
+      return all.find((c) => c.id === found.id) ?? null;
+    },
+
+    listProductTaxOverrides: async () => productOverridesList.map((o) => ({ ...o })),
+
+    upsertProductTaxOverride: async (productId, input, actor) => {
+      validateTaxClassificationInputInMemory({
+        taxTreatment: input.taxTreatment,
+        vatRateBps: input.vatRateBps,
+        recargoRateBps: input.recargoRateBps,
+        verificationStatus: input.verificationStatus,
+        effectiveFrom: input.effectiveFrom,
+        effectiveTo: input.effectiveTo,
+      });
+
+      const product = productsList.find((p) => p.id === productId);
+      if (!product) {
+        throw new DomainConflictError(`Product #${productId} not found.`, 'PRODUCT_NOT_FOUND', 404);
+      }
+
+      const existing = productOverridesList.find((o) => o.productId === productId);
+      const previous = existing ? { ...existing } : null;
+      const now = nowIso();
+
+      const nextVatRate = isRatedTreatmentInMemory(input.taxTreatment)
+        ? input.vatRateBps
+        : input.taxTreatment === 'zero_rated' || input.taxTreatment === 'exempt'
+          ? 0
+          : null;
+
+      let saved: ProductTaxOverrideRecord;
+      if (existing) {
+        existing.taxTreatment = input.taxTreatment;
+        existing.vatRateBps = nextVatRate;
+        existing.recargoRateBps = input.recargoRateBps;
+        existing.effectiveFrom = input.effectiveFrom ?? null;
+        existing.effectiveTo = input.effectiveTo ?? null;
+        existing.isActive = input.isActive ?? true;
+        existing.verificationStatus = input.verificationStatus;
+        existing.reason = (input.reason ?? '').trim();
+        existing.updatedByStaffId = actor.staffId;
+        existing.updatedByEmail = actor.email;
+        existing.updatedAt = now;
+        saved = { ...existing };
+      } else {
+        saved = {
+          id: nextProductOverrideId++,
+          shopId: shop.id,
+          productId,
+          productName: product.name,
+          productSku: product.sku,
+          taxTreatment: input.taxTreatment,
+          vatRateBps: nextVatRate,
+          recargoRateBps: input.recargoRateBps,
+          effectiveFrom: input.effectiveFrom ?? null,
+          effectiveTo: input.effectiveTo ?? null,
+          isActive: input.isActive ?? true,
+          verificationStatus: input.verificationStatus,
+          reason: (input.reason ?? '').trim(),
+          updatedByStaffId: actor.staffId,
+          updatedByEmail: actor.email,
+          createdAt: now,
+          updatedAt: now,
+        };
+        productOverridesList.unshift(saved);
+      }
+
+      shopTaxConfig.configVersion += 1;
+      shopTaxConfig.updatedAt = now;
+
+      recordTaxHistoryInMemory({
+        changeType: 'product_override_upsert',
+        targetId: String(productId),
+        previousState: previous as unknown as Record<string, unknown> | null,
+        newState: { ...saved } as unknown as Record<string, unknown>,
+        reason: input.reason || `Product #${productId} (${product.name}) tax override saved`,
+        effectiveDate: saved.effectiveFrom ?? now,
+        actor,
+      });
+
+      return { ...saved };
+    },
+
+    deleteProductTaxOverride: async (productId: number, actor) => {
+      const idx = productOverridesList.findIndex((o) => o.productId === productId);
+      if (idx === -1) return false;
+      const [removed] = productOverridesList.splice(idx, 1);
+      const now = nowIso();
+      shopTaxConfig.configVersion += 1;
+      shopTaxConfig.updatedAt = now;
+      recordTaxHistoryInMemory({
+        changeType: 'product_override_delete',
+        targetId: String(productId),
+        previousState: removed as unknown as Record<string, unknown>,
+        newState: { deleted: true, productId },
+        reason: `Product #${productId} tax override removed`,
+        effectiveDate: now,
+        actor,
+      });
+      return true;
+    },
+
+    listTaxConfigurationHistory: async (limit = 100) =>
+      taxHistoryList.slice(0, Math.min(500, Math.max(1, limit))).map((h) => structuredClone(h)),
+
+    computeLiveSaleTaxIfActive: async (params): Promise<SaleTaxSnapshot | null> => {
+      if (shopTaxConfig.regime === 'not_confirmed' || !shopTaxConfig.liveCheckoutTaxEnabled) {
+        return null;
+      }
+      const asOfIso = params.asOfIso ?? nowIso();
+      const prodById = new Map(productsList.map((p) => [p.id, p]));
+      const catById = new Map(categoriesList.map((c) => [c.id, c]));
+      const catByName = new Map(categoriesList.map((c) => [c.name.trim().toLowerCase(), c]));
+      const overrideByProduct = new Map(productOverridesList.map((o) => [o.productId, o]));
+
+      try {
+        return calculateSaleTax({
+          regime: shopTaxConfig.regime,
+          taxConfigVersion: shopTaxConfig.configVersion,
+          priceInputMode: shopTaxConfig.priceInputMode,
+          calculatedAt: asOfIso,
+          cartDiscountCents: params.cartDiscountCents ?? 0,
+          includeRecargoOnSale: Boolean(params.includeRecargoOnSale),
+          lines: params.items.map((item) => {
+            const prod = prodById.get(item.productId);
+            if (!prod) {
+              throw new DomainConflictError(
+                `Product #${item.productId} not found.`,
+                'PRODUCT_NOT_FOUND',
+                404
+              );
+            }
+            const cat =
+              (prod.categoryId !== null && prod.categoryId !== undefined
+                ? catById.get(prod.categoryId)
+                : undefined) ??
+              catByName.get(prod.category.trim().toLowerCase()) ??
+              null;
+            const classification = resolveProductTaxClassification({
+              product: prod,
+              category: cat,
+              productOverride: overrideByProduct.get(prod.id) ?? null,
+              asOfIso,
+            });
+            return {
+              productId: prod.id,
+              quantity: item.quantity,
+              unitPriceCents: item.unitPriceCents,
+              lineDiscountCents: item.lineDiscountCents ?? 0,
+              classification,
+            };
+          }),
+        });
+      } catch (err) {
+        if (err instanceof TaxCalculationError) {
+          throw new DomainConflictError(err.message, err.code, 422);
+        }
+        throw err;
+      }
+    },
+
+    listSupplierPurchases: async () =>
+      supplierPurchasesList.map((p) => structuredClone(p)),
+
+    createSupplierPurchase: async (input, actor) => {
+      const idempotencyKey = input.idempotencyKey?.trim() || null;
+      if (idempotencyKey) {
+        const existing = supplierPurchasesList.find((p) => p.idempotencyKey === idempotencyKey);
+        if (existing) {
+          return { purchase: structuredClone(existing), idempotentReplay: true };
+        }
+      }
+
+      const normTaxId = input.supplierTaxId.trim().toUpperCase();
+      const normInvNo = input.supplierInvoiceNumber.trim().toUpperCase();
+      if (
+        supplierPurchasesList.some(
+          (p) =>
+            p.supplierTaxId.toUpperCase() === normTaxId &&
+            p.supplierInvoiceNumber.toUpperCase() === normInvNo
+        )
+      ) {
+        throw new DomainConflictError(
+          `Supplier invoice "${normInvNo}" for NIF/CIF "${normTaxId}" has already been recorded.`,
+          'DUPLICATE_SUPPLIER_INVOICE',
+          409
+        );
+      }
+
+      const computedLines = input.lines.map((line) => {
+        const calc = calculateSupplierPurchaseLine({
+          quantity: line.quantity,
+          unitCostCents: line.unitCostCents,
+          vatRateBps: line.vatRateBps,
+          recargoApplicable: line.recargoApplicable,
+          recargoRateBps: line.recargoRateBps,
+        });
+        return {
+          id: nextSupplierPurchaseItemId++,
+          purchaseId: nextSupplierPurchaseId,
+          productId: line.productId ?? null,
+          description: line.description.trim(),
+          sku: (line.sku ?? '').trim(),
+          quantity: line.quantity,
+          unitCostCents: line.unitCostCents,
+          taxableBaseCents: calc.taxableBaseCents,
+          vatRateBps: line.vatRateBps,
+          vatCents: calc.vatCents,
+          recargoApplicable: line.recargoApplicable,
+          recargoRateBps: line.recargoApplicable ? (line.recargoRateBps ?? 0) : 0,
+          recargoCents: calc.recargoCents,
+          lineTotalCents: calc.lineTotalCents,
+        };
+      });
+
+      const taxableBaseCents = computedLines.reduce((s, l) => s + l.taxableBaseCents, 0);
+      const totalVatCents = computedLines.reduce((s, l) => s + l.vatCents, 0);
+      const totalRecargoCents = computedLines.reduce((s, l) => s + l.recargoCents, 0);
+      const totalCostCents = computedLines.reduce((s, l) => s + l.lineTotalCents, 0);
+
+      const defaultDeductibility: SupplierVatDeductibilityStatus =
+        shopTaxConfig.regime === 'recargo_de_equivalencia'
+          ? 'non_deductible'
+          : 'pending_review';
+
+      const id = nextSupplierPurchaseId++;
+      const now = nowIso();
+      const record: SupplierPurchaseRecord = {
+        id,
+        shopId: shop.id,
+        idempotencyKey,
+        supplierId: input.supplierId ?? null,
+        supplierName: input.supplierName.trim(),
+        supplierTaxId: normTaxId,
+        supplierAddress: (input.supplierAddress ?? '').trim(),
+        supplierInvoiceNumber: normInvNo,
+        invoiceDate: new Date(input.invoiceDate).toISOString(),
+        currencyCode: 'EUR',
+        taxableBaseCents,
+        totalVatCents,
+        totalRecargoCents,
+        totalCostCents,
+        vatDeductibleStatus: input.vatDeductibleStatus ?? defaultDeductibility,
+        paymentStatus: input.paymentStatus ?? 'unpaid',
+        documentReference: (input.documentReference ?? '').trim(),
+        notes: (input.notes ?? '').trim(),
+        recordedByStaffId: actor.staffId,
+        recordedByEmail: actor.email,
+        lines: computedLines.map((l) => ({ ...l, purchaseId: id })),
+        createdAt: now,
+        updatedAt: now,
+      };
+      supplierPurchasesList.unshift(record);
+      return { purchase: structuredClone(record), idempotentReplay: false };
+    },
+
+    updateSupplierPurchaseStatus: async (purchaseId, input) => {
+      const found = supplierPurchasesList.find((p) => p.id === purchaseId);
+      if (!found) return null;
+      if (input.paymentStatus !== undefined) found.paymentStatus = input.paymentStatus;
+      if (input.vatDeductibleStatus !== undefined) {
+        found.vatDeductibleStatus = input.vatDeductibleStatus;
+      }
+      found.updatedAt = nowIso();
+      return structuredClone(found);
+    },
+
+    listInvoices: async () => invoicesList.map((i) => structuredClone(i)),
+
+    getInvoiceById: async (invoiceId) => {
+      const found = invoicesList.find((i) => i.id === invoiceId);
+      return found ? structuredClone(found) : null;
+    },
+
+    issueFullInvoice: async (input, actor) => {
+      if (shopTaxConfig.regime === 'not_confirmed' || !shopTaxConfig.invoicingEnabled) {
+        throw new DomainConflictError(
+          'Full invoice issuance is disabled until the OWNER confirms the Spanish VAT regime, enables invoicing, and completes seller fiscal details.',
+          'INVOICING_NOT_ACTIVATED',
+          409
+        );
+      }
+      if (!shopTaxConfig.sellerLegalName.trim() || !shopTaxConfig.sellerTaxId.trim()) {
+        throw new DomainConflictError(
+          'Seller legal name and Spanish NIF/CIF must be configured before issuing full invoices.',
+          'SELLER_FISCAL_PROFILE_INCOMPLETE',
+          400
+        );
+      }
+
+      const idempotencyKey = input.idempotencyKey?.trim() || null;
+      const series = (
+        input.invoiceSeries?.trim() ||
+        shopTaxConfig.defaultInvoiceSeries ||
+        'F'
+      ).toUpperCase();
+      const invoiceDate = input.invoiceDate ? new Date(input.invoiceDate) : new Date();
+      const invoiceDateIso = invoiceDate.toISOString();
+
+      return withInvoiceSeriesLock(series, async () => {
+        if (idempotencyKey) {
+          const existing = invoicesList.find((i) => i.idempotencyKey === idempotencyKey);
+          if (existing) {
+            return { invoice: structuredClone(existing), idempotentReplay: true };
+          }
+        }
+
+        let saleNumberSnapshot = '';
+        let snapshot: SaleTaxSnapshot;
+        const lineMeta: Array<{ description: string; sku: string }> = [];
+        const catById = new Map(categoriesList.map((c) => [c.id, c]));
+        const catByName = new Map(categoriesList.map((c) => [c.name.trim().toLowerCase(), c]));
+        const overrideByProduct = new Map(productOverridesList.map((o) => [o.productId, o]));
+
+        if (input.saleId) {
+          const sale = salesList.find((s) => s.id === input.saleId);
+          if (!sale) {
+            throw new DomainConflictError(`Sale #${input.saleId} not found.`, 'SALE_NOT_FOUND', 404);
+          }
+          if (sale.status !== 'completed') {
+            throw new DomainConflictError(
+              'Full invoices can only be issued for completed sales.',
+              'SALE_NOT_COMPLETED',
+              409
+            );
+          }
+          saleNumberSnapshot = sale.saleNumber;
+          for (const item of sale.items) {
+            lineMeta.push({ description: item.productNameSnapshot, sku: item.skuSnapshot });
+          }
+          const existingSnapshot = extractSaleTaxSnapshot(sale);
+          if (existingSnapshot) {
+            snapshot = existingSnapshot;
+          } else {
+            try {
+              snapshot = calculateSaleTax({
+                regime: shopTaxConfig.regime,
+                taxConfigVersion: shopTaxConfig.configVersion,
+                priceInputMode: shopTaxConfig.priceInputMode,
+                calculatedAt: invoiceDateIso,
+                cartDiscountCents: input.cartDiscountCents ?? 0,
+                includeRecargoOnSale: Boolean(input.includeRecargo),
+                lines: sale.items.map((item) => {
+                  const prod = productsList.find((p) => p.id === item.productId);
+                  const cat = prod
+                    ? (prod.categoryId ? catById.get(prod.categoryId) : undefined) ??
+                      catByName.get(prod.category.trim().toLowerCase()) ??
+                      null
+                    : null;
+                  const classification = prod
+                    ? resolveProductTaxClassification({
+                        product: prod,
+                        category: cat,
+                        productOverride: overrideByProduct.get(prod.id) ?? null,
+                        asOfIso: invoiceDateIso,
+                      })
+                    : {
+                        productId: item.productId,
+                        source: 'unverified' as const,
+                        verified: false,
+                        taxTreatment: 'unclassified' as const,
+                        vatRateBps: null,
+                        recargoRateBps: null,
+                        effectiveFrom: null,
+                        effectiveTo: null,
+                        categoryId: null,
+                        categoryName: null,
+                        overrideId: null,
+                        rejectionReason: 'Product record missing for tax classification.',
+                      };
+                  return {
+                    productId: item.productId,
+                    quantity: item.quantity,
+                    unitPriceCents: item.unitPriceCents,
+                    classification,
+                  };
+                }),
+              });
+            } catch (err) {
+              if (err instanceof TaxCalculationError) {
+                throw new DomainConflictError(err.message, err.code, 422);
+              }
+              throw err;
+            }
+          }
+        } else {
+          if (!input.lines || input.lines.length === 0) {
+            throw new DomainConflictError(
+              'Either saleId or at least one invoice line is required.',
+              'INVOICE_LINES_REQUIRED',
+              400
+            );
+          }
+          try {
+            snapshot = calculateSaleTax({
+              regime: shopTaxConfig.regime,
+              taxConfigVersion: shopTaxConfig.configVersion,
+              priceInputMode: shopTaxConfig.priceInputMode,
+              calculatedAt: invoiceDateIso,
+              cartDiscountCents: input.cartDiscountCents ?? 0,
+              includeRecargoOnSale: Boolean(input.includeRecargo),
+              lines: input.lines.map((line) => {
+                const prod = productsList.find((p) => p.id === line.productId);
+                if (!prod) {
+                  throw new DomainConflictError(
+                    `Product #${line.productId} not found.`,
+                    'PRODUCT_NOT_FOUND',
+                    404
+                  );
+                }
+                lineMeta.push({
+                  description: line.description?.trim() || prod.name,
+                  sku: prod.sku,
+                });
+                const cat =
+                  (prod.categoryId ? catById.get(prod.categoryId) : undefined) ??
+                  catByName.get(prod.category.trim().toLowerCase()) ??
+                  null;
+                const classification = resolveProductTaxClassification({
+                  product: prod,
+                  category: cat,
+                  productOverride: overrideByProduct.get(prod.id) ?? null,
+                  asOfIso: invoiceDateIso,
+                });
+                return {
+                  productId: prod.id,
+                  quantity: line.quantity,
+                  unitPriceCents: line.unitPriceCents ?? prod.unitPriceCents,
+                  lineDiscountCents: line.lineDiscountCents ?? 0,
+                  classification,
+                };
+              }),
+            });
+          } catch (err) {
+            if (err instanceof TaxCalculationError) {
+              throw new DomainConflictError(err.message, err.code, 422);
+            }
+            throw err;
+          }
+        }
+
+        // Simulate slight async wait inside lock to verify concurrent Promise.all numbering tests
+        await new Promise((resolve) => setTimeout(resolve, 2));
+
+        const nextSeq = (invoiceSequenceMap.get(series) ?? 0) + 1;
+        invoiceSequenceMap.set(series, nextSeq);
+        const invoiceNumber = `${series}-${invoiceDate.getUTCFullYear()}-${String(nextSeq).padStart(6, '0')}`;
+
+        const invoiceLines: InvoiceLineSnapshot[] = snapshot.lines.map((l, idx) => ({
+          productId: l.productId,
+          description: lineMeta[idx]?.description ?? `Product #${l.productId}`,
+          sku: lineMeta[idx]?.sku ?? '',
+          quantity: l.quantity,
+          unitPriceCents: l.unitPriceCents,
+          discountCents: l.lineDiscountCents + l.allocatedCartDiscountCents,
+          taxTreatment: l.taxTreatment,
+          vatRateBps: l.vatRateBps,
+          recargoRateBps: l.recargoRateBps,
+          taxableBaseCents: l.taxableBaseCents,
+          vatCents: l.vatCents,
+          recargoCents: l.recargoCents,
+          lineTotalCents: l.totalLineCents,
+        }));
+
+        const sellerAddress = [
+          shopTaxConfig.sellerAddressLine || shop.addressLine,
+          shopTaxConfig.sellerPostalCode || shop.postalCode,
+          shopTaxConfig.sellerCity || shop.city,
+        ]
+          .filter((p) => p && p.trim().length > 0)
+          .join(', ');
+
+        const record: FullInvoiceRecord = {
+          id: nextInvoiceId++,
+          shopId: shop.id,
+          invoiceSeries: series,
+          sequenceNumber: nextSeq,
+          invoiceNumber,
+          invoiceType: 'full',
+          status: 'issued',
+          idempotencyKey,
+          saleId: input.saleId ?? null,
+          saleNumberSnapshot,
+          originalInvoiceId: null,
+          originalInvoiceNumber: null,
+          refundId: null,
+          correctionReason: '',
+          invoiceDate: invoiceDateIso,
+          sellerLegalName: shopTaxConfig.sellerLegalName,
+          sellerTaxId: shopTaxConfig.sellerTaxId,
+          sellerAddress,
+          customerLegalName: input.customerLegalName.trim(),
+          customerTaxId: (input.customerTaxId ?? '').trim().toUpperCase(),
+          customerBillingAddress: (input.customerBillingAddress ?? '').trim(),
+          currencyCode: 'EUR',
+          taxConfigVersion: snapshot.taxConfigVersion,
+          taxRegimeSnapshot: snapshot.regime,
+          subtotalCents: snapshot.grossTotalCents,
+          discountCents: snapshot.totalDiscountCents,
+          taxableBaseCents: snapshot.taxableBaseCents,
+          totalVatCents: snapshot.totalVatCents,
+          totalRecargoCents: snapshot.totalRecargoCents,
+          totalPayableCents: snapshot.totalPayableCents,
+          vatBreakdown: snapshot.breakdownByRate,
+          lines: invoiceLines,
+          verifactuMetadata: PHASE_01_VERIFACTU_METADATA,
+          issuedByStaffId: actor.staffId,
+          issuedByEmail: actor.email,
+          createdAt: nowIso(),
+        };
+
+        invoicesList.unshift(record);
+        return { invoice: structuredClone(record), idempotentReplay: false };
+      });
+    },
+
+    issueCorrectionInvoice: async (originalInvoiceId, input, actor) => {
+      const idempotencyKey = input.idempotencyKey?.trim() || null;
+      const series = (
+        input.invoiceSeries?.trim() ||
+        shopTaxConfig.rectificativeInvoiceSeries ||
+        'R'
+      ).toUpperCase();
+      const invoiceDate = input.invoiceDate ? new Date(input.invoiceDate) : new Date();
+
+      return withInvoiceSeriesLock(series, async () => {
+        if (idempotencyKey) {
+          const existing = invoicesList.find((i) => i.idempotencyKey === idempotencyKey);
+          if (existing) {
+            return { invoice: structuredClone(existing), idempotentReplay: true };
+          }
+        }
+
+        const orig = invoicesList.find((i) => i.id === originalInvoiceId);
+        if (!orig) {
+          throw new DomainConflictError('Original invoice not found.', 'INVOICE_NOT_FOUND', 404);
+        }
+
+        const nextSeq = (invoiceSequenceMap.get(series) ?? 0) + 1;
+        invoiceSequenceMap.set(series, nextSeq);
+        const invoiceNumber = `${series}-${invoiceDate.getUTCFullYear()}-${String(nextSeq).padStart(6, '0')}`;
+
+        const negatedLines: InvoiceLineSnapshot[] = orig.lines.map((l) => ({
+          ...l,
+          taxableBaseCents: -Math.abs(l.taxableBaseCents),
+          vatCents: -Math.abs(l.vatCents),
+          recargoCents: -Math.abs(l.recargoCents),
+          lineTotalCents: -Math.abs(l.lineTotalCents),
+        }));
+
+        const negatedBreakdown: TaxRateBucketBreakdown[] = orig.vatBreakdown.map((b) => ({
+          ...b,
+          grossBeforeDiscountCents: -Math.abs(b.grossBeforeDiscountCents),
+          taxableBaseCents: -Math.abs(b.taxableBaseCents),
+          vatCents: -Math.abs(b.vatCents),
+          recargoCents: -Math.abs(b.recargoCents),
+          totalCents: -Math.abs(b.totalCents),
+        }));
+
+        const record: FullInvoiceRecord = {
+          id: nextInvoiceId++,
+          shopId: shop.id,
+          invoiceSeries: series,
+          sequenceNumber: nextSeq,
+          invoiceNumber,
+          invoiceType: 'rectificative',
+          status: 'issued',
+          idempotencyKey,
+          saleId: orig.saleId,
+          saleNumberSnapshot: orig.saleNumberSnapshot,
+          originalInvoiceId: orig.id,
+          originalInvoiceNumber: orig.invoiceNumber,
+          refundId: input.refundId ?? null,
+          correctionReason: input.correctionReason.trim(),
+          invoiceDate: invoiceDate.toISOString(),
+          sellerLegalName: orig.sellerLegalName,
+          sellerTaxId: orig.sellerTaxId,
+          sellerAddress: orig.sellerAddress,
+          customerLegalName: orig.customerLegalName,
+          customerTaxId: orig.customerTaxId,
+          customerBillingAddress: orig.customerBillingAddress,
+          currencyCode: 'EUR',
+          taxConfigVersion: orig.taxConfigVersion,
+          taxRegimeSnapshot: orig.taxRegimeSnapshot,
+          subtotalCents: -Math.abs(orig.subtotalCents),
+          discountCents: 0,
+          taxableBaseCents: -Math.abs(orig.taxableBaseCents),
+          totalVatCents: -Math.abs(orig.totalVatCents),
+          totalRecargoCents: -Math.abs(orig.totalRecargoCents),
+          totalPayableCents: -Math.abs(orig.totalPayableCents),
+          vatBreakdown: negatedBreakdown,
+          lines: negatedLines,
+          verifactuMetadata: PHASE_01_VERIFACTU_METADATA,
+          issuedByStaffId: actor.staffId,
+          issuedByEmail: actor.email,
+          createdAt: nowIso(),
+        };
+
+        invoicesList.unshift(record);
+        return { invoice: structuredClone(record), idempotentReplay: false };
+      });
+    },
+
+    getSpanishTaxReport: async (params = {}) => {
+      return buildSpanishTaxReport({
+        regime: shopTaxConfig.regime,
+        liveCheckoutTaxEnabled: shopTaxConfig.liveCheckoutTaxEnabled,
+        sales: salesList.map(cloneSale),
+        refunds: refundsList.map((r) => structuredClone(r)),
+        supplierPurchases: supplierPurchasesList.map((p) => structuredClone(p)),
+        products: productsList.map((p) => ({ ...p })),
+        categories: categoriesList.map((c) => ({ ...c })),
+        productOverrides: productOverridesList.map((o) => ({ ...o })),
+        dateFrom: params.dateFrom ?? null,
+        dateTo: params.dateTo ?? null,
+      });
     },
   };
 

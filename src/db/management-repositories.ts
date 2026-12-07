@@ -26,6 +26,10 @@ import {
   computeCashVarianceCents,
   computeExpectedClosingCashCents,
 } from '../shared/reporting.ts';
+import {
+  calculateRefundTaxFromSaleSnapshot,
+  extractSaleTaxSnapshot,
+} from '../shared/tax-engine.ts';
 import type {
   CashShiftMovementRecord,
   CashShiftMovementType,
@@ -553,6 +557,19 @@ export async function createSaleRefund(
     const year = new Date().getUTCFullYear();
     const tempRefundNumber = `RF-REF-TMP-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 
+    // Compute immutable proportional tax reversal snapshot ONLY if original sale has a Spanish VAT snapshot
+    const originalSaleTaxSnapshot = extractSaleTaxSnapshot(sale);
+    const refundFiscalMetadata = originalSaleTaxSnapshot
+      ? (calculateRefundTaxFromSaleSnapshot({
+          originalSaleId: sale.id,
+          originalSnapshot: originalSaleTaxSnapshot,
+          refundLines: validatedLines.map((line) => ({
+            productId: line.productId,
+            quantity: line.quantity,
+          })),
+        }) as unknown as Record<string, unknown>)
+      : null;
+
     const [insertedRaw] = await tx
       .insert(refunds)
       .values({
@@ -575,7 +592,7 @@ export async function createSaleRefund(
         reason: input.reason.trim(),
         restockItems: input.restockItems,
         providerReference: (input.providerReference ?? '').trim(),
-        fiscalMetadata: null,
+        fiscalMetadata: refundFiscalMetadata,
       })
       .returning();
 

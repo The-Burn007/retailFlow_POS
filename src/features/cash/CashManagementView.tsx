@@ -413,7 +413,7 @@ export function CashManagementView({
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold text-brand tracking-tight leading-tight">
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
             {t.cash.title}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.cash.subtitle}</p>
@@ -453,7 +453,7 @@ export function CashManagementView({
 
       {!isAuthenticated ? <ToastNotice tone="info" message={t.cash.signInRequired} /> : null}
       {isAuthenticated && scope === 'own' ? (
-        <div className="rounded-[12px] bg-highlight-soft border border-highlight-border px-4 py-2.5 text-xs text-highlight-ink">
+        <div className="rounded-[12px] bg-highlight border border-highlight-border px-4 py-2.5 text-xs text-highlight-ink">
           {t.cash.scopeOwnNotice}
         </div>
       ) : null}
@@ -485,7 +485,7 @@ export function CashManagementView({
           value={String(summaryKpis.closedCount)}
           meta={t.cash.statusClosed}
           icon={<CheckCircle2 className="w-5 h-5" />}
-          tone="highlight"
+          tone="neutral"
         />
         <KpiCard
           label={t.cash.breakdownVariance}
@@ -508,7 +508,7 @@ export function CashManagementView({
               <Button
                 variant="secondary"
                 size="sm"
-                icon={<ArrowDownLeft className="w-4 h-4 text-brand" />}
+                icon={<ArrowDownLeft className="w-4 h-4 text-status-ok" />}
                 onClick={() =>
                   setMovementModal({ shift: primaryOpenShift, type: 'deposit' })
                 }
@@ -518,7 +518,7 @@ export function CashManagementView({
               <Button
                 variant="secondary"
                 size="sm"
-                icon={<ArrowUpRight className="w-4 h-4 text-brand" />}
+                icon={<ArrowUpRight className="w-4 h-4 text-status-warn" />}
                 onClick={() =>
                   setMovementModal({ shift: primaryOpenShift, type: 'withdrawal' })
                 }
@@ -541,25 +541,25 @@ export function CashManagementView({
           }
         >
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-            <div className="rounded-[10px] border border-line bg-surface-subtle/75 p-3.5">
+            <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
               <p className="text-xs font-medium text-ink-muted">{t.cash.breakdownOpening}</p>
               <p className="mt-1 text-lg font-bold rf-tabular text-ink">
                 {formatEurCents(primaryOpenShift.openingBalanceCents, locale)}
               </p>
             </div>
-            <div className="rounded-[10px] border border-highlight-border bg-highlight-soft p-3.5">
-              <p className="text-xs font-semibold text-brand">{t.cash.breakdownCashSales}</p>
-              <p className="mt-1 text-lg font-bold rf-tabular text-brand">
+            <div className="rounded-[10px] border border-accent-border/70 bg-accent-soft/50 p-3.5">
+              <p className="text-xs font-medium text-accent-ink">{t.cash.breakdownCashSales}</p>
+              <p className="mt-1 text-lg font-bold rf-tabular text-accent-ink">
                 +{formatEurCents(primaryOpenShift.cashSalesCents, locale)}
               </p>
             </div>
-            <div className="rounded-[10px] border border-line bg-surface-subtle/75 p-3.5">
+            <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
               <p className="text-xs font-medium text-ink-muted">{t.cash.breakdownDeposits}</p>
-              <p className="mt-1 text-lg font-bold rf-tabular text-brand">
+              <p className="mt-1 text-lg font-bold rf-tabular text-accent-ink">
                 +{formatEurCents(primaryOpenShift.cashDepositsCents, locale)}
               </p>
             </div>
-            <div className="rounded-[10px] border border-line bg-surface-subtle/75 p-3.5">
+            <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
               <p className="text-xs font-medium text-ink-muted">
                 {t.cash.breakdownWithdrawals}
               </p>
@@ -567,7 +567,7 @@ export function CashManagementView({
                 −{formatEurCents(primaryOpenShift.cashWithdrawalsCents, locale)}
               </p>
             </div>
-            <div className="rounded-[10px] border border-line bg-surface-subtle/75 p-3.5">
+            <div className="rounded-[10px] border border-line bg-surface-subtle p-3.5">
               <p className="text-xs font-medium text-ink-muted">
                 {t.cash.breakdownCashRefunds}
               </p>
@@ -575,9 +575,9 @@ export function CashManagementView({
                 −{formatEurCents(primaryOpenShift.cashRefundsCents, locale)}
               </p>
             </div>
-            <div className="rounded-[10px] border border-brand-deep bg-brand text-highlight p-3.5 rf-brand-shadow">
-              <p className="text-xs font-semibold text-highlight/85">{t.cash.breakdownExpected}</p>
-              <p className="mt-1 text-lg font-bold rf-tabular text-highlight">
+            <div className="rounded-[10px] border border-brand-border bg-brand-soft/60 p-3.5">
+              <p className="text-xs font-semibold text-brand">{t.cash.breakdownExpected}</p>
+              <p className="mt-1 text-lg font-bold rf-tabular text-ink">
                 {formatEurCents(primaryOpenShift.expectedClosingCents, locale)}
               </p>
             </div>

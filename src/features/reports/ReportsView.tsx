@@ -10,6 +10,7 @@ import {
   ReceiptText,
   RefreshCw,
   RotateCcw,
+  Scale,
   Users,
 } from 'lucide-react';
 import { useI18n } from '../../lib/i18n/I18nContext.tsx';
@@ -39,16 +40,18 @@ import { PeriodBarChart } from '../../components/ui/PeriodBarChart.tsx';
 import { RadialProgressGauge } from '../../components/ui/RadialProgressGauge.tsx';
 import { RF_EASE } from '../../components/ui/MotionPrimitives.tsx';
 import { ToastNotice, type NoticeTone } from '../../components/ui/Toast.tsx';
+import { TaxReportPanel } from './TaxReportPanel.tsx';
 
 interface ReportsViewProps {
   staffList: StaffMember[];
   terminals: TerminalRecord[];
 }
 
-type ReportTab = 'series' | 'products' | 'categories' | 'cashiers' | 'refunds' | 'inventory';
+type OperationalReportTab = 'series' | 'products' | 'categories' | 'cashiers' | 'refunds' | 'inventory';
+type ReportTab = OperationalReportTab | 'tax';
 type DatePreset = 'today' | '7d' | '30d' | '90d' | 'all';
 
-const TAB_TO_CSV_DATASET: Record<ReportTab, ReportCsvDataset> = {
+const TAB_TO_CSV_DATASET: Record<OperationalReportTab, ReportCsvDataset> = {
   series: 'sales_series',
   products: 'product_performance',
   categories: 'category_performance',
@@ -78,7 +81,8 @@ function triggerCsvDownload(filename: string, csv: string) {
 
 export function ReportsView({ staffList }: ReportsViewProps) {
   const { locale, t } = useI18n();
-  const { isAuthenticated, getToken, handleApiAuthError } = useAuth();
+  const { isAuthenticated, can, getToken, handleApiAuthError } = useAuth();
+  const canViewTaxReports = isAuthenticated && can('tax:reports');
 
   const [granularity, setGranularity] = useState<ReportGranularity>('daily');
   const [datePreset, setDatePreset] = useState<DatePreset>('30d');
@@ -155,6 +159,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
   }, [loadReports]);
 
   const handleExportActiveCsv = async () => {
+    if (activeTab === 'tax') return;
     const token = await getToken();
     if (!token) return;
     setExporting(true);
@@ -555,7 +560,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold text-brand tracking-tight leading-tight">
+          <h1 className="text-2xl sm:text-[26px] font-bold text-ink tracking-tight leading-tight">
             {t.reports.title}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">{t.reports.subtitle}</p>
@@ -571,15 +576,17 @@ export function ReportsView({ staffList }: ReportsViewProps) {
             >
               {t.staff.activityRefresh}
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Download className="w-4 h-4" />}
-              onClick={() => void handleExportActiveCsv()}
-              disabled={exporting || !report}
-            >
-              {t.reports.exportCsv}
-            </Button>
+            {activeTab !== 'tax' ? (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Download className="w-4 h-4" />}
+                onClick={() => void handleExportActiveCsv()}
+                disabled={exporting || !report}
+              >
+                {t.reports.exportCsv}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -618,8 +625,8 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                   onClick={() => applyPreset(preset.id)}
                   className={`min-h-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     datePreset === preset.id
-                      ? 'bg-brand text-highlight font-bold'
-                      : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
+                      ? 'bg-surface text-ink border border-line rf-card-shadow'
+                      : 'text-ink-muted hover:text-ink border border-transparent'
                   }`}
                 >
                   {preset.label}
@@ -646,8 +653,8 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                   onClick={() => setGranularity(g.id)}
                   className={`min-h-10 px-2.5 text-xs font-semibold rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     granularity === g.id
-                      ? 'bg-brand text-highlight font-bold'
-                      : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
+                      ? 'bg-brand text-white'
+                      : 'text-ink-muted hover:text-ink'
                   }`}
                 >
                   {g.label}
@@ -666,7 +673,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                   setDatePreset('all');
                   setDateFrom(e.target.value);
                 }}
-                className="min-h-10 rounded-[10px] border border-line-strong bg-white px-2.5 py-1 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-2.5 py-1 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </label>
             <label className="flex flex-col gap-1 text-[11px] font-medium text-ink-muted">
@@ -678,7 +685,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                   setDatePreset('all');
                   setDateTo(e.target.value);
                 }}
-                className="min-h-10 rounded-[10px] border border-line-strong bg-white px-2.5 py-1 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-2.5 py-1 text-xs font-mono text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
             </label>
             {staffList.length > 0 ? (
@@ -687,7 +694,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                 <select
                   value={staffUserId}
                   onChange={(e) => setStaffUserId(e.target.value)}
-                  className="min-h-10 rounded-[10px] border border-line-strong bg-white px-2.5 py-1 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-2.5 py-1 text-xs font-semibold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 >
                   <option value="">{t.reports.filterCashierAll}</option>
                   {staffList.map((member) => (
@@ -703,7 +710,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
               <select
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value)}
-                className="min-h-10 rounded-[10px] border border-line-strong bg-white px-2.5 py-1 text-xs font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-10 rounded-[10px] border border-line bg-surface-subtle px-2.5 py-1 text-xs font-semibold text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <option value="">{t.reports.filterPaymentAll}</option>
                 <option value="cash">{t.sales.filterCash}</option>
@@ -823,7 +830,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
 
       {/* Tabbed Analytical Tables */}
       <Card padded={false}>
-        <div className="p-4 sm:p-5 bg-surface-subtle/75 border-b border-line flex flex-wrap items-center justify-between gap-3">
+        <div className="p-4 sm:p-5 border-b border-line flex flex-wrap items-center justify-between gap-3">
           <div role="tablist" className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -833,6 +840,15 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                 { id: 'cashiers', label: t.reports.tabCashiers, icon: Users },
                 { id: 'refunds', label: t.reports.tabRefunds, icon: RotateCcw },
                 { id: 'inventory', label: t.reports.tabInventory, icon: AlertTriangle },
+                ...(canViewTaxReports
+                  ? [
+                      {
+                        id: 'tax' as const,
+                        label: locale === 'es' ? 'IVA España (Fase 01)' : 'Spanish VAT',
+                        icon: Scale,
+                      },
+                    ]
+                  : []),
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -846,8 +862,8 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                   onClick={() => setActiveTab(tab.id)}
                   className={`min-h-10 px-3 rounded-[8px] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     selected
-                      ? 'bg-brand text-highlight font-bold rf-brand-shadow'
-                      : 'text-ink-muted hover:text-brand hover:bg-highlight-soft'
+                      ? 'bg-brand text-white'
+                      : 'text-ink-muted hover:text-ink hover:bg-surface-subtle'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" aria-hidden="true" />
@@ -856,7 +872,7 @@ export function ReportsView({ staffList }: ReportsViewProps) {
               );
             })}
           </div>
-          <p className="text-[11px] font-medium text-ink-muted">{t.reports.noTaxDisclaimer}</p>
+          <p className="text-[11px] text-ink-muted">{t.reports.noTaxDisclaimer}</p>
         </div>
 
         <div className="p-4 sm:p-6 space-y-5">
@@ -1019,6 +1035,10 @@ export function ReportsView({ staffList }: ReportsViewProps) {
                 }
               />
             </div>
+          )}
+
+          {activeTab === 'tax' && canViewTaxReports && (
+            <TaxReportPanel dateFrom={queryFilters.dateFrom} dateTo={queryFilters.dateTo} />
           )}
         </div>
       </Card>

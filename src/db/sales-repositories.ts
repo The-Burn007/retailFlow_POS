@@ -13,6 +13,7 @@ import {
 } from './schema.ts';
 import { ensureShopBootstrap } from './repositories.ts';
 import { DomainConflictError } from './inventory-repositories.ts';
+import { computeLiveSaleTaxIfActive } from './tax-repositories.ts';
 import { calculateCartTotals, calculatePaymentSettlement } from '../shared/money.ts';
 import type { PaymentAdapterRegistry } from '../server/payment-adapters.ts';
 import type {
@@ -438,7 +439,7 @@ export async function createOrGetSaleDraft(
       };
     });
 
-    // 5. Decimal-safe BigInt total computation (zero VAT in Phase 1)
+    // 5. Decimal-safe BigInt total computation + Phase 01 Spanish VAT snapshot (strictly null while unconfirmed/inactive)
     const totals = calculateCartTotals(
       resolvedLines.map((l) => ({
         unitPriceCents: l.unitPriceCents,
@@ -447,6 +448,20 @@ export async function createOrGetSaleDraft(
     );
 
     const occurredAt = new Date();
+    const liveTaxSnapshot = await computeLiveSaleTaxIfActive({
+      shopId: shop.id,
+      items: resolvedLines.map((l) => ({
+        productId: l.product.id,
+        quantity: l.quantity,
+        unitPriceCents: l.unitPriceCents,
+      })),
+      asOfIso: occurredAt.toISOString(),
+    });
+
+    const authoritativeTotalCents = liveTaxSnapshot
+      ? liveTaxSnapshot.totalPayableCents
+      : totals.totalCents;
+
     const year = occurredAt.getUTCFullYear();
     const tempNumber = `RF-PENDING-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 
@@ -462,15 +477,17 @@ export async function createOrGetSaleDraft(
         cashierNameSnapshot: actor.displayName,
         status: 'open',
         currencyCode: 'EUR',
-        subtotalCents: totals.subtotalCents,
-        totalCents: totals.totalCents,
+        subtotalCents: liveTaxSnapshot ? liveTaxSnapshot.taxableBaseCents : totals.subtotalCents,
+        totalCents: authoritativeTotalCents,
         paidCents: 0,
         paymentMethod: 'cash',
         cashTenderedCents: null,
         changeDueCents: null,
         externalCardReference: '',
         cancellationReason: '',
-        financialBreakdownSnapshot: null,
+        financialBreakdownSnapshot: liveTaxSnapshot
+          ? (liveTaxSnapshot as unknown as typeof sales.$inferInsert.financialBreakdownSnapshot)
+          : null,
         fiscalMetadata: null,
         occurredAt,
       })
@@ -500,8 +517,12 @@ export async function createOrGetSaleDraft(
           variationNameSnapshot: line.variation?.name ?? '',
           quantity: line.quantity,
           unitPriceCents: line.unitPriceCents,
-          lineTotalCents: totals.lines[idx].lineTotalCents,
-          taxAllocationSnapshot: null,
+          lineTotalCents: liveTaxSnapshot
+            ? liveTaxSnapshot.lines[idx].totalLineCents
+            : totals.lines[idx].lineTotalCents,
+          taxAllocationSnapshot: liveTaxSnapshot
+            ? (liveTaxSnapshot.lines[idx] as unknown as Record<string, unknown>)
+            : null,
         }))
       )
       .returning();
@@ -1164,8 +1185,8 @@ export async function confirmSale(
         changeDueCents:
           settlement.cashTenderedTotalCents > 0 ? settlement.cashChangeDueCents : null,
         externalCardReference: latestCardReference(payments),
-        financialBreakdownSnapshot: null,
-        fiscalMetadata: null,
+        financialBreakdownSnapshot: saleRow.financialBreakdownSnapshot ?? null,
+        fiscalMetadata: saleRow.fiscalMetadata ?? null,
         completedAt: now,
       })
       .where(eq(sales.id, saleRow.id))

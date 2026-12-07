@@ -119,13 +119,13 @@ export function Sidebar({
 
     return (
       <div
-        className={`flex flex-col h-full bg-sidebar text-brand border-r border-sidebar-border shrink-0 select-none transition-[width] duration-200 ease-out ${
+        className={`flex flex-col h-full bg-surface text-ink border-r border-line/90 shrink-0 select-none transition-[width] duration-200 ease-out ${
           isCompact ? 'w-[76px]' : 'w-[252px]'
         }`}
       >
-        {/* Brand Lockup — Clay Brown emblem on Soft Butter rail */}
+        {/* Brand Lockup — Clay Brown emblem with Soft Butter mark */}
         <div
-          className={`flex items-center h-[68px] border-b border-sidebar-border/80 ${
+          className={`flex items-center h-[68px] ${
             isCompact ? 'justify-center px-2' : 'justify-between gap-2 px-5'
           }`}
         >
@@ -134,7 +134,7 @@ export function Sidebar({
               <Store className="w-[18px] h-[18px]" aria-hidden="true" />
             </div>
             {!isCompact && (
-              <span className="font-heading text-[18px] font-bold tracking-tight text-brand truncate">
+              <span className="font-heading text-[18px] font-bold tracking-tight text-ink truncate">
                 {t.brand}
               </span>
             )}
@@ -145,26 +145,26 @@ export function Sidebar({
               type="button"
               onClick={onCloseMobile}
               aria-label={t.nav.closeMenu}
-              className="min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-brand/80 hover:text-brand hover:bg-sidebar-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-w-11 min-h-11 rounded-[10px] flex items-center justify-center text-ink-muted hover:text-brand hover:bg-brand-soft/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <X className="w-4 h-4" />
             </button>
           ) : null}
         </div>
 
-        {/* Grouped Primary Navigation with gliding Clay Brown active surface */}
+        {/* Grouped Primary Navigation with smooth gliding active pill */}
         <nav
           aria-label="RetailFlow navigation"
-          className="flex-1 px-3 py-4 space-y-5 overflow-y-auto"
+          className="flex-1 px-3 py-3 space-y-5 overflow-y-auto"
         >
           {groups.map((group, groupIdx) => (
             <div key={group.id} className="space-y-1">
               {!isCompact ? (
-                <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-brand/65">
+                <p className="px-3 pb-1 text-[11px] font-semibold text-ink-muted/75 tracking-wide">
                   {group.label}
                 </p>
               ) : groupIdx > 0 ? (
-                <div className="mx-3 my-2 h-px bg-sidebar-border" aria-hidden="true" />
+                <div className="mx-3 my-2 h-px bg-line/80" aria-hidden="true" />
               ) : null}
 
               {group.items.map((item) => {
@@ -182,15 +182,24 @@ export function Sidebar({
                       isCompact ? 'justify-center px-0' : 'gap-3 px-3 text-left'
                     } ${
                       isActive
-                        ? 'text-highlight font-bold'
-                        : 'text-brand/85 font-medium hover:text-brand hover:bg-sidebar-hover'
+                        ? 'text-brand font-semibold'
+                        : 'text-ink-muted font-medium hover:text-ink hover:bg-surface-subtle/90'
                     }`}
                   >
                     {isActive ? (
                       <motion.span
                         layoutId={indicatorLayoutId}
                         transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                        className="absolute inset-0 rounded-[10px] bg-brand rf-brand-shadow"
+                        className="absolute inset-0 rounded-[10px] bg-highlight border border-highlight-border shadow-[0_1px_4px_rgba(107,53,42,0.08)]"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+
+                    {isActive && !isCompact ? (
+                      <motion.span
+                        layoutId={`${indicatorLayoutId}-bar`}
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-brand z-10"
                         aria-hidden="true"
                       />
                     ) : null}
@@ -198,8 +207,8 @@ export function Sidebar({
                     <Icon
                       className={`relative z-10 w-[18px] h-[18px] shrink-0 transition-transform duration-150 ${
                         isActive
-                          ? 'text-highlight'
-                          : 'text-brand/75 group-hover:text-brand group-hover:translate-x-0.5'
+                          ? 'text-brand'
+                          : 'text-ink-muted group-hover:text-brand group-hover:translate-x-0.5'
                       }`}
                       aria-hidden="true"
                     />
@@ -212,22 +221,22 @@ export function Sidebar({
         </nav>
 
         {/* Bottom Store Context Card */}
-        <div className="p-3 border-t border-sidebar-border/80">
+        <div className="p-3 border-t border-line/70">
           {isCompact && !isMobileDrawer ? (
             <button
               type="button"
               onClick={onToggleCollapse}
               aria-label={t.nav.expandSidebar}
               title={t.nav.expandSidebar}
-              className="w-full min-h-11 rounded-[10px] bg-surface/85 border border-sidebar-border flex items-center justify-center text-brand hover:bg-brand hover:text-highlight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="w-full min-h-11 rounded-[10px] bg-surface-subtle border border-line flex items-center justify-center text-ink-muted hover:text-brand hover:bg-highlight/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
             </button>
           ) : (
-            <div className="rounded-[12px] bg-surface/85 border border-sidebar-border p-2.5 flex items-center justify-between gap-2 shadow-[0_1px_3px_rgba(107,53,42,0.06)]">
+            <div className="rounded-[12px] bg-surface-subtle border border-line/80 p-2.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div
-                  className="w-8 h-8 rounded-[8px] bg-brand text-highlight flex items-center justify-center shrink-0"
+                  className="w-8 h-8 rounded-[8px] bg-highlight text-brand border border-highlight-border flex items-center justify-center shrink-0"
                   aria-hidden="true"
                 >
                   <Store className="w-4 h-4" />
@@ -245,7 +254,7 @@ export function Sidebar({
                   onClick={onToggleCollapse}
                   aria-label={t.nav.collapseSidebar}
                   title={t.nav.collapseSidebar}
-                  className="min-w-9 min-h-9 rounded-[8px] flex items-center justify-center text-brand/75 hover:text-brand hover:bg-highlight-soft transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="min-w-9 min-h-9 rounded-[8px] flex items-center justify-center text-ink-muted hover:text-brand hover:bg-surface transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 >
                   <ChevronLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </button>
@@ -276,7 +285,7 @@ export function Sidebar({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18, ease: RF_EASE }}
-            className="fixed inset-0 z-40 md:hidden flex bg-brand-deep/65 backdrop-blur-[4px]"
+            className="fixed inset-0 z-40 md:hidden flex bg-ink/45 backdrop-blur-[4px]"
             onClick={(event) => {
               if (event.target === event.currentTarget) {
                 onCloseMobile();

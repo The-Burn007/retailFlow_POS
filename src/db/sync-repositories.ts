@@ -41,6 +41,8 @@ export interface OfflineCashSaleSyncInput {
   paymentMethod: string;
   cashTenderedCents: number;
   occurredAt: string;
+  taxConfigVersion?: number | null;
+  taxSnapshot?: import('../shared/tax-types.ts').SaleTaxSnapshot | null;
   items: Array<{
     productId: number;
     variationId?: number | null;
@@ -456,7 +458,9 @@ export async function syncOfflineCashSale(
         changeDueCents,
         externalCardReference: '',
         cancellationReason: '',
-        financialBreakdownSnapshot: null,
+        financialBreakdownSnapshot: input.taxSnapshot
+          ? (input.taxSnapshot as unknown as typeof sales.$inferInsert.financialBreakdownSnapshot)
+          : null,
         fiscalMetadata: null,
         originDeviceId: input.deviceId || actor.deviceId,
         localReceiptRef: input.localReceiptRef,
@@ -480,6 +484,7 @@ export async function syncOfflineCashSale(
       .values(
         input.items.map((line, idx) => {
           const prod = productMap.get(line.productId)!;
+          const origLineTax = input.taxSnapshot?.lines[idx] ?? null;
           return {
             saleId: numberedSale.id,
             productId: prod.id,
@@ -493,7 +498,9 @@ export async function syncOfflineCashSale(
             quantity: line.quantity,
             unitPriceCents: line.unitPriceCents,
             lineTotalCents: totals.lines[idx].lineTotalCents,
-            taxAllocationSnapshot: null,
+            taxAllocationSnapshot: origLineTax
+              ? (origLineTax as unknown as Record<string, unknown>)
+              : null,
           };
         })
       )

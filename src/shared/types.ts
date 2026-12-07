@@ -146,6 +146,16 @@ export interface CategoryRecord {
   slug: string;
   description: string;
   isActive: boolean;
+  /** Phase 01 optional Spanish category-level VAT metadata (defaults to unclassified/unverified). */
+  taxTreatment?: import('./tax-types.ts').TaxTreatment;
+  vatRateBps?: number | null;
+  recargoRateBps?: number | null;
+  taxEffectiveFrom?: string | null;
+  taxEffectiveTo?: string | null;
+  taxVerificationStatus?: import('./tax-types.ts').TaxVerificationStatus;
+  taxUpdatedAt?: string | null;
+  taxUpdatedByStaffId?: number | null;
+  taxUpdatedByEmail?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -155,6 +165,9 @@ export interface SupplierRecord {
   shopId: number;
   code: string;
   name: string;
+  taxId?: string;
+  addressLine?: string;
+  postalCode?: string;
   contactName: string;
   email: string;
   phone: string;
@@ -602,6 +615,9 @@ export interface OfflineCashSaleRecord {
   conflictWarning: string | null;
   lastError: string | null;
   integritySeal?: string | null;
+  /** Original tax config version & snapshot captured offline (never overwritten during sync). */
+  taxConfigVersion?: number | null;
+  taxSnapshot?: import('./tax-types.ts').SaleTaxSnapshot | null;
   syncedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -899,5 +915,8 @@ export interface ReportsOverviewResponse {
   lowStockProducts: LowStockReportRow[];
   generatedAt: string;
 }
+
+export * from './tax-types.ts';
+
 
 

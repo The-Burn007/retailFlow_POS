@@ -92,7 +92,7 @@ export function PeriodBarChart({ buckets, locale }: PeriodBarChartProps) {
               y1={tick.y}
               x2={chart.width - chart.padRight}
               y2={tick.y}
-              stroke="#E8DFD3"
+              stroke="#EAE2D6"
               strokeWidth={1}
               strokeDasharray={idx === 0 ? undefined : '4 4'}
             />
@@ -100,7 +100,7 @@ export function PeriodBarChart({ buckets, locale }: PeriodBarChartProps) {
               x={chart.padLeft - 10}
               y={tick.y + 4}
               textAnchor="end"
-              fill="#6D564E"
+              fill="#6A5B56"
               fontSize="11"
               className="rf-tabular"
             >
@@ -112,8 +112,8 @@ export function PeriodBarChart({ buckets, locale }: PeriodBarChartProps) {
         {chart.bars.map((bar, idx) => {
           const isLatest = idx === chart.bars.length - 1;
           const isActive = activeIndex === idx;
-          const fillColor = isActive || isLatest ? '#6B352A' : '#F3DF89';
-          const strokeColor = isActive || isLatest ? '#452019' : '#DFC76B';
+          const fillColor = isActive || isLatest ? '#6B352A' : '#E5D177';
+          const strokeColor = isActive || isLatest ? '#6B352A' : '#D4BC55';
 
           return (
             <g
@@ -162,9 +162,9 @@ export function PeriodBarChart({ buckets, locale }: PeriodBarChartProps) {
                 x={bar.cx}
                 y={chart.baselineY + 22}
                 textAnchor="middle"
-                fill={isActive || isLatest ? '#2C1A16' : '#6D564E'}
+                fill={isActive || isLatest ? '#231917' : '#6A5B56'}
                 fontSize="11"
-                fontWeight={isActive || isLatest ? 700 : 500}
+                fontWeight={isActive || isLatest ? 600 : 500}
                 className="rf-tabular"
               >
                 {bar.shortLabel}
@@ -182,7 +182,7 @@ export function PeriodBarChart({ buckets, locale }: PeriodBarChartProps) {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 2, scale: 0.96 }}
             transition={{ duration: 0.14, ease: RF_EASE }}
-            className="pointer-events-none absolute top-1 z-10 rounded-[10px] bg-brand border border-highlight/30 text-highlight rf-popover-shadow px-3.5 py-2.5 text-xs"
+            className="pointer-events-none absolute top-1 z-10 rounded-[10px] bg-ink text-white rf-popover-shadow px-3.5 py-2.5 text-xs"
             style={{
               left: `clamp(12px, ${(activeBar.cx / chart.width) * 100}%, calc(100% - 160px))`,
               transform:
@@ -193,11 +193,11 @@ export function PeriodBarChart({ buckets, locale }: PeriodBarChartProps) {
                     : 'translateX(-50%)',
             }}
           >
-            <p className="font-medium text-highlight/80 rf-tabular">{activeBar.periodKey}</p>
+            <p className="font-medium text-white/75 rf-tabular">{activeBar.periodKey}</p>
             <p className="mt-0.5 text-sm font-bold text-highlight rf-tabular">
               {formatEurCents(activeBar.netSalesCents, locale)}
             </p>
-            <p className="text-[11px] text-highlight/75 rf-tabular">
+            <p className="text-[11px] text-white/70 rf-tabular">
               {activeBar.salesCount} {ticketsWord}
               {activeBar.refundsCents > 0
                 ? ` · −${formatEurCents(activeBar.refundsCents, locale)}`

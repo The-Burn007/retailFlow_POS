@@ -454,6 +454,8 @@ export const syncOfflineCashSalePayloadSchema = z.object({
     )
     .min(1)
     .max(200),
+  taxConfigVersion: z.number().int().positive().nullable().optional(),
+  taxSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
 export const syncProductUpdatePayloadSchema = productInputSchema.extend({
@@ -532,6 +534,238 @@ export const reportCsvDatasetSchema = z.enum([
   'low_stock',
   'cash_shifts',
 ]);
+
+// =============================================================================
+// Phase 01: Spanish VAT Configuration, Category/Product Tax, Domestic Supplier
+// Purchases & Full Invoicing Validation Schemas (Strictly Domestic — No Imports)
+// =============================================================================
+
+export const spanishVatRegimeSchema = z.enum([
+  'not_confirmed',
+  'general_vat',
+  'recargo_de_equivalencia',
+  'other_special',
+]);
+
+export const taxTreatmentSchema = z.enum([
+  'unclassified',
+  'standard',
+  'reduced',
+  'super_reduced',
+  'other_rate',
+  'zero_rated',
+  'exempt',
+]);
+
+export const taxVerificationStatusSchema = z.enum(['unverified', 'verified']);
+
+export const priceInputModeSchema = z.enum(['vat_inclusive', 'vat_exclusive']);
+
+const optionalIsoDateSchema = z
+  .string()
+  .trim()
+  .max(64)
+  .nullable()
+  .optional()
+  .refine((v) => !v || !Number.isNaN(Date.parse(v)), 'Must be a valid ISO date string.');
+
+const safeIdempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(8)
+  .max(128)
+  .regex(/^[a-zA-Z0-9_.:-]+$/, 'idempotencyKey contains invalid characters')
+  .nullable()
+  .optional();
+
+export const updateShopTaxConfigSchema = z
+  .object({
+    regime: spanishVatRegimeSchema.optional(),
+    priceInputMode: priceInputModeSchema.optional(),
+    liveCheckoutTaxEnabled: z.boolean().optional(),
+    invoicingEnabled: z.boolean().optional(),
+    sellerLegalName: z.string().trim().max(160).optional(),
+    sellerTaxId: z.string().trim().max(32).optional(),
+    sellerAddressLine: z.string().trim().max(180).optional(),
+    sellerCity: z.string().trim().max(100).optional(),
+    sellerPostalCode: z.string().trim().max(16).optional(),
+    defaultInvoiceSeries: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .regex(/^[A-Za-z0-9-]+$/, 'Invoice series may only contain letters, numbers, and hyphens')
+      .optional(),
+    rectificativeInvoiceSeries: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .regex(/^[A-Za-z0-9-]+$/, 'Invoice series may only contain letters, numbers, and hyphens')
+      .optional(),
+    effectiveDate: optionalIsoDateSchema,
+    confirmFutureTransactions: z.boolean().optional(),
+    reason: z.string().trim().max(240).optional(),
+    notes: z.string().trim().max(600).optional(),
+  })
+  .strict();
+
+export const updateCategoryTaxSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    description: z.string().trim().max(240).optional(),
+    isActive: z.boolean().optional(),
+    taxTreatment: taxTreatmentSchema,
+    vatRateBps: z.number().int().min(0).max(10000).nullable(),
+    recargoRateBps: z.number().int().min(0).max(10000).nullable().default(null),
+    taxEffectiveFrom: optionalIsoDateSchema,
+    taxEffectiveTo: optionalIsoDateSchema,
+    taxVerificationStatus: taxVerificationStatusSchema,
+    reason: z.string().trim().max(240).optional(),
+  })
+  .strict();
+
+export const upsertProductTaxOverrideSchema = z
+  .object({
+    taxTreatment: taxTreatmentSchema,
+    vatRateBps: z.number().int().min(0).max(10000).nullable(),
+    recargoRateBps: z.number().int().min(0).max(10000).nullable().default(null),
+    effectiveFrom: optionalIsoDateSchema,
+    effectiveTo: optionalIsoDateSchema,
+    isActive: z.boolean().default(true),
+    verificationStatus: taxVerificationStatusSchema,
+    reason: z.string().trim().max(240).optional(),
+  })
+  .strict();
+
+export const taxPreviewRequestSchema = z
+  .object({
+    priceInputMode: priceInputModeSchema.optional(),
+    cartDiscountCents: z.number().int().min(0).max(100_000_000).default(0),
+    includeRecargo: z.boolean().default(false),
+    asOfDate: optionalIsoDateSchema,
+    lines: z
+      .array(
+        z.object({
+          productId: z.number().int().positive(),
+          quantity: z.number().int().min(1).max(10_000),
+          unitPriceCents: z.number().int().min(0).max(100_000_000).optional(),
+          lineDiscountCents: z.number().int().min(0).max(100_000_000).default(0),
+        })
+      )
+      .min(1)
+      .max(200),
+  })
+  .strict();
+
+export const supplierVatDeductibilityStatusSchema = z.enum([
+  'pending_review',
+  'deductible',
+  'non_deductible',
+]);
+
+export const supplierPurchasePaymentStatusSchema = z.enum(['unpaid', 'partial', 'paid']);
+
+export const createSupplierPurchaseSchema = z
+  .object({
+    idempotencyKey: safeIdempotencyKeySchema,
+    supplierId: z.number().int().positive().nullable().optional(),
+    supplierName: z.string().trim().min(1).max(140),
+    supplierTaxId: z.string().trim().min(4).max(32),
+    supplierAddress: z.string().trim().max(240).optional().default(''),
+    supplierInvoiceNumber: z.string().trim().min(1).max(64),
+    invoiceDate: z
+      .string()
+      .trim()
+      .min(8)
+      .max(64)
+      .refine((v) => !Number.isNaN(Date.parse(v)), 'Invalid invoiceDate'),
+    vatDeductibleStatus: supplierVatDeductibilityStatusSchema.optional(),
+    paymentStatus: supplierPurchasePaymentStatusSchema.optional(),
+    documentReference: z.string().trim().max(180).optional().default(''),
+    notes: z.string().trim().max(400).optional().default(''),
+    lines: z
+      .array(
+        z
+          .object({
+            productId: z.number().int().positive().nullable().optional(),
+            description: z.string().trim().min(1).max(180),
+            sku: z.string().trim().max(64).optional().default(''),
+            quantity: z.number().int().min(1).max(100_000),
+            unitCostCents: z.number().int().min(0).max(100_000_000),
+            vatRateBps: z.number().int().min(0).max(10000),
+            recargoApplicable: z.boolean().default(false),
+            recargoRateBps: z.number().int().min(0).max(10000).optional().default(0),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(200),
+  })
+  .strict();
+
+export const updateSupplierPurchaseStatusSchema = z
+  .object({
+    paymentStatus: supplierPurchasePaymentStatusSchema.optional(),
+    vatDeductibleStatus: supplierVatDeductibilityStatusSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (d) => d.paymentStatus !== undefined || d.vatDeductibleStatus !== undefined,
+    'Provide at least one status field to update.'
+  );
+
+export const issueFullInvoiceSchema = z
+  .object({
+    idempotencyKey: safeIdempotencyKeySchema,
+    saleId: z.number().int().positive().nullable().optional(),
+    invoiceSeries: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .regex(/^[A-Za-z0-9-]+$/)
+      .optional(),
+    invoiceDate: optionalIsoDateSchema,
+    customerLegalName: z.string().trim().min(1).max(160),
+    customerTaxId: z.string().trim().max(32).optional().default(''),
+    customerBillingAddress: z.string().trim().max(240).optional().default(''),
+    cartDiscountCents: z.number().int().min(0).max(100_000_000).optional().default(0),
+    includeRecargo: z.boolean().optional().default(false),
+    lines: z
+      .array(
+        z
+          .object({
+            productId: z.number().int().positive(),
+            description: z.string().trim().max(180).optional(),
+            quantity: z.number().int().min(1).max(10_000),
+            unitPriceCents: z.number().int().min(0).max(100_000_000).optional(),
+            lineDiscountCents: z.number().int().min(0).max(100_000_000).optional().default(0),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(200)
+      .optional(),
+  })
+  .strict();
+
+export const issueRectificativeInvoiceSchema = z
+  .object({
+    idempotencyKey: safeIdempotencyKeySchema,
+    refundId: z.number().int().positive().nullable().optional(),
+    invoiceSeries: z
+      .string()
+      .trim()
+      .min(1)
+      .max(16)
+      .regex(/^[A-Za-z0-9-]+$/)
+      .optional(),
+    invoiceDate: optionalIsoDateSchema,
+    correctionReason: z.string().trim().min(3, 'Correction reason is required').max(240),
+  })
+  .strict();
+
 
 
 
