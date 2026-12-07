@@ -2259,16 +2259,38 @@ export function createInMemoryRepos(): {
         const now = nowIso();
 
         let validatedOfflineTaxSnapshot: SaleTaxSnapshot | null = null;
-        if (input.taxSnapshot !== undefined && input.taxSnapshot !== null) {
+        const hasTaxSnapshot = input.taxSnapshot !== undefined && input.taxSnapshot !== null;
+        const hasTaxVersion =
+          input.taxConfigVersion !== undefined && input.taxConfigVersion !== null;
+        if (hasTaxVersion && !hasTaxSnapshot) {
+          throw new DomainConflictError(
+            'Offline cash sale submitted a taxConfigVersion without a matching taxSnapshot.',
+            'OFFLINE_TAX_SNAPSHOT_REQUIRED',
+            400
+          );
+        }
+        if (hasTaxSnapshot) {
+          if (
+            !hasTaxVersion ||
+            !Number.isSafeInteger(input.taxConfigVersion) ||
+            (input.taxConfigVersion ?? 0) < 1
+          ) {
+            throw new DomainConflictError(
+              'Offline cash sale with taxSnapshot must also submit a matching positive taxConfigVersion.',
+              'OFFLINE_TAX_VERSION_REQUIRED',
+              400
+            );
+          }
           try {
             validatedOfflineTaxSnapshot = validateOfflineSaleTaxSnapshot({
               snapshot: input.taxSnapshot,
               expectedTotalCents: totals.totalCents,
               expectedLineCount: input.items.length,
-              expectedTaxConfigVersion: input.taxConfigVersion ?? null,
+              expectedTaxConfigVersion: input.taxConfigVersion,
               expectedItems: input.items.map((line) => ({
                 productId: line.productId,
                 quantity: line.quantity,
+                unitPriceCents: line.unitPriceCents,
               })),
             });
           } catch (err) {
@@ -2690,7 +2712,8 @@ export function createInMemoryRepos(): {
         const refundedCentsBySaleItem = new Map<number, number>();
         const priorRefundQtysBySaleItem = new Map<number, number[]>();
         for (const ref of sortedExistingRefunds) {
-          for (const ri of ref.items) {
+          const sortedRefItems = [...ref.items].sort((a, b) => a.id - b.id);
+          for (const ri of sortedRefItems) {
             refundedQtyBySaleItem.set(
               ri.saleItemId,
               (refundedQtyBySaleItem.get(ri.saleItemId) ?? 0) + ri.quantity

@@ -433,16 +433,35 @@ export async function syncOfflineCashSale(
     }
 
     let validatedTaxSnapshot: import('../shared/tax-types.ts').SaleTaxSnapshot | null = null;
-    if (input.taxSnapshot) {
+    const hasTaxSnapshot = input.taxSnapshot !== undefined && input.taxSnapshot !== null;
+    const hasTaxVersion =
+      input.taxConfigVersion !== undefined && input.taxConfigVersion !== null;
+
+    if (hasTaxVersion && !hasTaxSnapshot) {
+      throw new DomainConflictError(
+        'Offline cash sale submitted a taxConfigVersion without a matching taxSnapshot.',
+        'OFFLINE_TAX_SNAPSHOT_REQUIRED',
+        400
+      );
+    }
+    if (hasTaxSnapshot) {
+      if (!hasTaxVersion || !Number.isSafeInteger(input.taxConfigVersion) || (input.taxConfigVersion ?? 0) < 1) {
+        throw new DomainConflictError(
+          'Offline cash sale with taxSnapshot must also submit a matching positive taxConfigVersion.',
+          'OFFLINE_TAX_VERSION_REQUIRED',
+          400
+        );
+      }
       try {
         validatedTaxSnapshot = validateOfflineSaleTaxSnapshot({
           snapshot: input.taxSnapshot,
           expectedTotalCents: totals.totalCents,
           expectedLineCount: input.items.length,
-          expectedTaxConfigVersion: input.taxConfigVersion ?? null,
+          expectedTaxConfigVersion: input.taxConfigVersion,
           expectedItems: input.items.map((line) => ({
             productId: line.productId,
             quantity: line.quantity,
+            unitPriceCents: line.unitPriceCents,
           })),
         });
       } catch (err) {

@@ -431,36 +431,40 @@ export const syncOperationIdSchema = z
   .max(120)
   .regex(/^[a-zA-Z0-9_.:-]+$/, 'operationId contains invalid characters');
 
-export const syncOfflineCashSalePayloadSchema = z.object({
-  clientSaleUuid: z
-    .string()
-    .trim()
-    .min(8)
-    .max(80)
-    .regex(/^[a-zA-Z0-9_-]+$/, 'clientSaleUuid contains invalid characters'),
-  localReceiptRef: z.string().trim().min(3).max(80),
-  terminalId: z.number().int().positive().nullable().optional(),
-  terminalCode: z.string().trim().max(32).optional(),
-  paymentMethod: z.string().trim().min(1).max(40),
-  cashTenderedCents: z.number().int().min(0).max(100_000_000),
-  occurredAt: z.string().trim().min(8).max(64),
-  items: z
-    .array(
-      z.object({
-        productId: z.number().int().positive(),
-        variationId: z.number().int().positive().nullable().optional(),
-        sku: z.string().trim().min(1).max(64),
-        barcode: optionalBarcodeSchema,
-        name: z.string().trim().min(1).max(160),
-        unitPriceCents: z.number().int().min(0).max(100_000_000),
-        quantity: z.number().int().min(1).max(10_000),
-      })
-    )
-    .min(1)
-    .max(200),
-  taxConfigVersion: z.number().int().positive().nullable().optional(),
-  taxSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
-});
+export const syncOfflineCashSalePayloadSchema = z
+  .object({
+    clientSaleUuid: z
+      .string()
+      .trim()
+      .min(8)
+      .max(80)
+      .regex(/^[a-zA-Z0-9_-]+$/, 'clientSaleUuid contains invalid characters'),
+    localReceiptRef: z.string().trim().min(3).max(80),
+    terminalId: z.number().int().positive().nullable().optional(),
+    terminalCode: z.string().trim().max(32).optional(),
+    paymentMethod: z.string().trim().min(1).max(40),
+    cashTenderedCents: z.number().int().min(0).max(100_000_000),
+    occurredAt: z.string().trim().min(8).max(64),
+    items: z
+      .array(
+        z
+          .object({
+            productId: z.number().int().positive(),
+            variationId: z.number().int().positive().nullable().optional(),
+            sku: z.string().trim().min(1).max(64),
+            barcode: optionalBarcodeSchema,
+            name: z.string().trim().min(1).max(160),
+            unitPriceCents: z.number().int().min(0).max(100_000_000),
+            quantity: z.number().int().min(1).max(10_000),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(200),
+    taxConfigVersion: z.number().int().positive().nullable().optional(),
+    taxSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+  })
+  .strict();
 
 export const syncProductUpdatePayloadSchema = productInputSchema.extend({
   productId: z.number().int().positive(),
@@ -485,31 +489,35 @@ export const syncOperationRequestSchema = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 
-export const createSaleRefundSchema = z.object({
-  idempotencyKey: z
-    .string()
-    .trim()
-    .min(8)
-    .max(128)
-    .regex(/^[a-zA-Z0-9_.:-]+$/, 'idempotencyKey contains invalid characters')
-    .optional(),
-  refundMethod: z.enum(['cash', 'card_external']).default('cash'),
-  reason: z.string().trim().min(3, 'Refund reason is required').max(240),
-  restockItems: z.boolean().default(true),
-  providerReference: z.string().trim().max(120).optional().default(''),
-  items: z
-    .array(
-      z.object({
-        saleItemId: z.number().int().positive(),
-        quantity: z.number().int().positive().max(10_000),
-      })
-    )
-    .min(1, 'Select at least one line item to refund')
-    .max(200),
-  /** Optional manager/owner credential override required when a cashier initiates a refund */
-  authorizerEmail: z.string().trim().email().optional(),
-  authorizerPassword: z.string().min(1).max(200).optional(),
-});
+export const createSaleRefundSchema = z
+  .object({
+    idempotencyKey: z
+      .string()
+      .trim()
+      .min(8)
+      .max(128)
+      .regex(/^[a-zA-Z0-9_.:-]+$/, 'idempotencyKey contains invalid characters')
+      .optional(),
+    refundMethod: z.enum(['cash', 'card_external']).default('cash'),
+    reason: z.string().trim().min(3, 'Refund reason is required').max(240),
+    restockItems: z.boolean().default(true),
+    providerReference: z.string().trim().max(120).optional().default(''),
+    items: z
+      .array(
+        z
+          .object({
+            saleItemId: z.number().int().positive(),
+            quantity: z.number().int().positive().max(10_000),
+          })
+          .strict()
+      )
+      .min(1, 'Select at least one line item to refund')
+      .max(200),
+    /** Optional manager/owner credential override required when a cashier initiates a refund */
+    authorizerEmail: z.string().trim().email().optional(),
+    authorizerPassword: z.string().min(1).max(200).optional(),
+  })
+  .strict();
 
 export const openCashShiftSchema = z.object({
   terminalId: z.number().int().positive().nullable().optional(),

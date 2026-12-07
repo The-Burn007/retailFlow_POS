@@ -678,22 +678,57 @@ export function calculateRefundTaxFromSaleSnapshot(params: {
   const { originalSaleId, originalSnapshot, refundLines } = params;
   const bucketMap = new Map<string, TaxRateBucketBreakdown>();
 
+  const seenLineIndices = new Set<number>();
+
   for (const rl of refundLines) {
     const qty = assertSafePositiveInt(rl.quantity, 'refundQuantity');
-    const origLine =
-      rl.saleItemIndex !== undefined &&
-      Number.isInteger(rl.saleItemIndex) &&
-      rl.saleItemIndex >= 0 &&
-      rl.saleItemIndex < originalSnapshot.lines.length &&
-      originalSnapshot.lines[rl.saleItemIndex].productId === rl.productId
-        ? originalSnapshot.lines[rl.saleItemIndex]
-        : originalSnapshot.lines.find((l) => l.productId === rl.productId);
-    if (!origLine) {
+    let origLineIdx = -1;
+    if (rl.saleItemIndex !== undefined) {
+      if (
+        Number.isInteger(rl.saleItemIndex) &&
+        rl.saleItemIndex >= 0 &&
+        rl.saleItemIndex < originalSnapshot.lines.length &&
+        originalSnapshot.lines[rl.saleItemIndex].productId === rl.productId
+      ) {
+        origLineIdx = rl.saleItemIndex;
+      } else {
+        throw new TaxCalculationError(
+          `Sale item index #${rl.saleItemIndex} does not match product #${rl.productId} in original sale tax snapshot.`,
+          'REFUND_LINE_NOT_IN_SNAPSHOT'
+        );
+      }
+    } else {
+      const matchingIndices: number[] = [];
+      for (let i = 0; i < originalSnapshot.lines.length; i += 1) {
+        if (originalSnapshot.lines[i].productId === rl.productId) {
+          matchingIndices.push(i);
+        }
+      }
+      if (matchingIndices.length > 1) {
+        throw new TaxCalculationError(
+          `Product #${rl.productId} appears on multiple sale lines; saleItemIndex is required to prevent ambiguous refund tax allocation.`,
+          'AMBIGUOUS_REFUND_LINE'
+        );
+      }
+      if (matchingIndices.length === 1) {
+        origLineIdx = matchingIndices[0];
+      }
+    }
+
+    if (origLineIdx === -1) {
       throw new TaxCalculationError(
         `Product #${rl.productId} not found in original sale tax snapshot.`,
         'REFUND_LINE_NOT_IN_SNAPSHOT'
       );
     }
+    if (seenLineIndices.has(origLineIdx)) {
+      throw new TaxCalculationError(
+        `Duplicate refund line reference for sale line index #${origLineIdx}. Aggregate quantities per sale line before computing refund tax.`,
+        'DUPLICATE_REFUND_LINE_INDEX'
+      );
+    }
+    seenLineIndices.add(origLineIdx);
+    const origLine = originalSnapshot.lines[origLineIdx];
 
     let remQty = origLine.quantity;
     let remTotal = origLine.totalLineCents;
@@ -952,17 +987,61 @@ export function calculateSupplierPurchaseLine(params: {
  * Validates that an offline-captured SaleTaxSnapshot is structurally sound and reconciles
  * with the offline cash sale's total and line count, WITHOUT recalculating using current server rates.
  */
+const VALID_OFFLINE_REGIMES = new Set<string>([
+  'general_vat',
+  'recargo_de_equivalencia',
+  'other_special',
+]);
+
+const VALID_OFFLINE_PRICE_MODES = new Set<string>(['vat_inclusive', 'vat_exclusive']);
+
+const VALID_OFFLINE_TAX_TREATMENTS = new Set<string>([
+  'standard',
+  'reduced',
+  'super_reduced',
+  'zero_rated',
+  'exempt',
+  'other_rate',
+]);
+
 export function validateOfflineSaleTaxSnapshot(params: {
   snapshot: unknown;
   expectedTotalCents: number;
   expectedLineCount: number;
   expectedTaxConfigVersion?: number | null;
-  expectedItems?: ReadonlyArray<{ productId: number; quantity: number }>;
+  expectedItems?: ReadonlyArray<{ productId: number; quantity: number; unitPriceCents?: number }>;
 }): SaleTaxSnapshot {
   const snap = params.snapshot as Partial<SaleTaxSnapshot> | null | undefined;
   if (!snap || typeof snap !== 'object' || snap.schemaVersion !== 'es-vat-v1') {
     throw new TaxCalculationError(
       'Offline tax snapshot must use schemaVersion "es-vat-v1".',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (snap.territory !== 'mainland_spain') {
+    throw new TaxCalculationError(
+      'Offline tax snapshot territory must be "mainland_spain".',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (typeof snap.regime !== 'string' || !VALID_OFFLINE_REGIMES.has(snap.regime)) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot must declare a confirmed Spanish VAT regime.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (
+    typeof snap.priceInputMode !== 'string' ||
+    !VALID_OFFLINE_PRICE_MODES.has(snap.priceInputMode)
+  ) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot must declare a valid priceInputMode ("vat_inclusive" or "vat_exclusive").',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (typeof snap.includeRecargoOnSale !== 'boolean') {
+    throw new TaxCalculationError(
+      'Offline tax snapshot must declare boolean includeRecargoOnSale.',
       'INVALID_OFFLINE_TAX_SNAPSHOT'
     );
   }
@@ -999,6 +1078,18 @@ export function validateOfflineSaleTaxSnapshot(params: {
     );
   }
   if (
+    !Number.isSafeInteger(snap.grossTotalCents) ||
+    !Number.isSafeInteger(snap.totalDiscountCents) ||
+    (snap.grossTotalCents ?? -1) < 0 ||
+    (snap.totalDiscountCents ?? -1) < 0 ||
+    (snap.totalDiscountCents ?? 0) > (snap.grossTotalCents ?? 0)
+  ) {
+    throw new TaxCalculationError(
+      'Offline tax snapshot grossTotalCents and totalDiscountCents must be valid non-negative integers.',
+      'INVALID_OFFLINE_TAX_SNAPSHOT'
+    );
+  }
+  if (
     !Number.isSafeInteger(snap.taxableBaseCents) ||
     !Number.isSafeInteger(snap.totalVatCents) ||
     !Number.isSafeInteger(snap.totalRecargoCents) ||
@@ -1014,11 +1105,28 @@ export function validateOfflineSaleTaxSnapshot(params: {
     );
   }
 
-  // Validate per-line integrity & reconciliation with top-level totals
+  // Validate per-line integrity, rate-to-amount math, and reconciliation with top-level totals
+  let sumLineGross = 0;
+  let sumLineDiscount = 0;
   let sumLineBase = 0;
   let sumLineVat = 0;
   let sumLineRecargo = 0;
   let sumLineTotal = 0;
+  const expectedBuckets = new Map<
+    string,
+    {
+      taxTreatment: TaxTreatment;
+      vatRateBps: number;
+      recargoRateBps: number;
+      grossBeforeDiscountCents: number;
+      discountCents: number;
+      taxableBaseCents: number;
+      vatCents: number;
+      recargoCents: number;
+      totalCents: number;
+      lineCount: number;
+    }
+  >();
 
   for (let idx = 0; idx < snap.lines.length; idx += 1) {
     const line = snap.lines[idx] as Partial<SaleItemTaxSnapshot> | null | undefined;
@@ -1029,9 +1137,35 @@ export function validateOfflineSaleTaxSnapshot(params: {
       );
     }
     if (
+      typeof line.taxTreatment !== 'string' ||
+      !VALID_OFFLINE_TAX_TREATMENTS.has(line.taxTreatment)
+    ) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} has an invalid or unclassified taxTreatment.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    if (
       !Number.isSafeInteger(line.productId) ||
+      (line.productId ?? 0) <= 0 ||
       !Number.isSafeInteger(line.quantity) ||
       (line.quantity ?? 0) <= 0 ||
+      !Number.isSafeInteger(line.unitPriceCents) ||
+      (line.unitPriceCents ?? -1) < 0 ||
+      !Number.isSafeInteger(line.grossLineCents) ||
+      (line.grossLineCents ?? -1) < 0 ||
+      !Number.isSafeInteger(line.lineDiscountCents) ||
+      (line.lineDiscountCents ?? -1) < 0 ||
+      !Number.isSafeInteger(line.allocatedCartDiscountCents) ||
+      (line.allocatedCartDiscountCents ?? -1) < 0 ||
+      !Number.isSafeInteger(line.totalDiscountCents) ||
+      (line.totalDiscountCents ?? -1) < 0 ||
+      !Number.isSafeInteger(line.vatRateBps) ||
+      (line.vatRateBps ?? -1) < 0 ||
+      (line.vatRateBps ?? 10001) > 10000 ||
+      !Number.isSafeInteger(line.recargoRateBps) ||
+      (line.recargoRateBps ?? -1) < 0 ||
+      (line.recargoRateBps ?? 10001) > 10000 ||
       !Number.isSafeInteger(line.taxableBaseCents) ||
       !Number.isSafeInteger(line.vatCents) ||
       !Number.isSafeInteger(line.recargoCents) ||
@@ -1042,12 +1176,36 @@ export function validateOfflineSaleTaxSnapshot(params: {
       (line.totalLineCents ?? -1) < 0
     ) {
       throw new TaxCalculationError(
-        `Offline tax snapshot line #${idx + 1} contains negative or non-integer amounts.`,
+        `Offline tax snapshot line #${idx + 1} contains negative, out-of-range, or non-integer amounts.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    if (line.priceInputMode !== undefined && line.priceInputMode !== snap.priceInputMode) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} priceInputMode does not match snapshot priceInputMode.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    if (line.grossLineCents !== (line.unitPriceCents as number) * (line.quantity as number)) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} grossLineCents does not equal unitPriceCents × quantity.`,
         'INVALID_OFFLINE_TAX_SNAPSHOT'
       );
     }
     if (
-      (line.taxableBaseCents ?? 0) + (line.vatCents ?? 0) + (line.recargoCents ?? 0) !==
+      line.totalDiscountCents !==
+        (line.lineDiscountCents as number) + (line.allocatedCartDiscountCents as number) ||
+      (line.totalDiscountCents as number) > (line.grossLineCents as number)
+    ) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} discount totals are inconsistent.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    if (
+      (line.taxableBaseCents as number) +
+        (line.vatCents as number) +
+        (line.recargoCents as number) !==
       line.totalLineCents
     ) {
       throw new TaxCalculationError(
@@ -1063,14 +1221,77 @@ export function validateOfflineSaleTaxSnapshot(params: {
           'INVALID_OFFLINE_TAX_SNAPSHOT'
         );
       }
+      if (
+        expected.unitPriceCents !== undefined &&
+        line.unitPriceCents !== expected.unitPriceCents
+      ) {
+        throw new TaxCalculationError(
+          `Offline tax snapshot line #${idx + 1} unitPriceCents does not match offline sale item.`,
+          'INVALID_OFFLINE_TAX_SNAPSHOT'
+        );
+      }
     }
-    sumLineBase += line.taxableBaseCents ?? 0;
-    sumLineVat += line.vatCents ?? 0;
-    sumLineRecargo += line.recargoCents ?? 0;
-    sumLineTotal += line.totalLineCents ?? 0;
+
+    // Re-verify tax calculation strictly using the snapshot's own historical rates (never current server rates)
+    const netAfterDiscounts = (line.grossLineCents as number) - (line.totalDiscountCents as number);
+    const recomputed = calculateAmountTaxBreakdown({
+      amountCents: netAfterDiscounts,
+      priceInputMode: snap.priceInputMode as PriceInputMode,
+      taxTreatment: line.taxTreatment as TaxTreatment,
+      vatRateBps: line.vatRateBps as number,
+      recargoRateBps: line.recargoRateBps as number,
+      includeRecargo: snap.includeRecargoOnSale,
+    });
+    if (
+      line.vatRateBps !== recomputed.vatRateBps ||
+      line.recargoRateBps !== recomputed.recargoRateBps ||
+      line.taxableBaseCents !== recomputed.taxableBaseCents ||
+      line.vatCents !== recomputed.vatCents ||
+      line.recargoCents !== recomputed.recargoCents ||
+      line.totalLineCents !== recomputed.totalCents
+    ) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot line #${idx + 1} tax amounts do not match declared historical tax rates.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+
+    sumLineGross += line.grossLineCents as number;
+    sumLineDiscount += line.totalDiscountCents as number;
+    sumLineBase += line.taxableBaseCents as number;
+    sumLineVat += line.vatCents as number;
+    sumLineRecargo += line.recargoCents as number;
+    sumLineTotal += line.totalLineCents as number;
+
+    const bucketKey = `${line.taxTreatment}:${line.vatRateBps}:${line.recargoRateBps}`;
+    const existingBucket = expectedBuckets.get(bucketKey);
+    if (existingBucket) {
+      existingBucket.grossBeforeDiscountCents += line.grossLineCents as number;
+      existingBucket.discountCents += line.totalDiscountCents as number;
+      existingBucket.taxableBaseCents += line.taxableBaseCents as number;
+      existingBucket.vatCents += line.vatCents as number;
+      existingBucket.recargoCents += line.recargoCents as number;
+      existingBucket.totalCents += line.totalLineCents as number;
+      existingBucket.lineCount += 1;
+    } else {
+      expectedBuckets.set(bucketKey, {
+        taxTreatment: line.taxTreatment as TaxTreatment,
+        vatRateBps: line.vatRateBps as number,
+        recargoRateBps: line.recargoRateBps as number,
+        grossBeforeDiscountCents: line.grossLineCents as number,
+        discountCents: line.totalDiscountCents as number,
+        taxableBaseCents: line.taxableBaseCents as number,
+        vatCents: line.vatCents as number,
+        recargoCents: line.recargoCents as number,
+        totalCents: line.totalLineCents as number,
+        lineCount: 1,
+      });
+    }
   }
 
   if (
+    sumLineGross !== snap.grossTotalCents ||
+    sumLineDiscount !== snap.totalDiscountCents ||
     sumLineBase !== snap.taxableBaseCents ||
     sumLineVat !== snap.totalVatCents ||
     sumLineRecargo !== snap.totalRecargoCents ||
@@ -1082,13 +1303,14 @@ export function validateOfflineSaleTaxSnapshot(params: {
     );
   }
 
-  // Validate breakdownByRate buckets so reporting aggregates cannot be forged independently
-  if (!Array.isArray(snap.breakdownByRate) || snap.breakdownByRate.length === 0) {
+  // Validate breakdownByRate buckets match lines grouped by (taxTreatment, vatRateBps, recargoRateBps) exactly
+  if (!Array.isArray(snap.breakdownByRate) || snap.breakdownByRate.length !== expectedBuckets.size) {
     throw new TaxCalculationError(
-      'Offline tax snapshot must include a non-empty breakdownByRate array.',
+      'Offline tax snapshot breakdownByRate must match the exact rate buckets derived from snapshot lines.',
       'INVALID_OFFLINE_TAX_SNAPSHOT'
     );
   }
+  const seenBucketKeys = new Set<string>();
   let sumBucketBase = 0;
   let sumBucketVat = 0;
   let sumBucketRecargo = 0;
@@ -1097,15 +1319,27 @@ export function validateOfflineSaleTaxSnapshot(params: {
     if (
       !bucket ||
       typeof bucket !== 'object' ||
+      typeof bucket.taxTreatment !== 'string' ||
+      !VALID_OFFLINE_TAX_TREATMENTS.has(bucket.taxTreatment) ||
+      !Number.isSafeInteger(bucket.vatRateBps) ||
+      !Number.isSafeInteger(bucket.recargoRateBps) ||
+      !Number.isSafeInteger(bucket.grossBeforeDiscountCents) ||
+      !Number.isSafeInteger(bucket.discountCents) ||
       !Number.isSafeInteger(bucket.taxableBaseCents) ||
       !Number.isSafeInteger(bucket.vatCents) ||
       !Number.isSafeInteger(bucket.recargoCents) ||
       !Number.isSafeInteger(bucket.totalCents) ||
+      !Number.isSafeInteger(bucket.lineCount) ||
+      (bucket.grossBeforeDiscountCents ?? -1) < 0 ||
+      (bucket.discountCents ?? -1) < 0 ||
       (bucket.taxableBaseCents ?? -1) < 0 ||
       (bucket.vatCents ?? -1) < 0 ||
       (bucket.recargoCents ?? -1) < 0 ||
       (bucket.totalCents ?? -1) < 0 ||
-      (bucket.taxableBaseCents ?? 0) + (bucket.vatCents ?? 0) + (bucket.recargoCents ?? 0) !==
+      (bucket.lineCount ?? 0) <= 0 ||
+      (bucket.taxableBaseCents as number) +
+        (bucket.vatCents as number) +
+        (bucket.recargoCents as number) !==
         bucket.totalCents
     ) {
       throw new TaxCalculationError(
@@ -1113,10 +1347,36 @@ export function validateOfflineSaleTaxSnapshot(params: {
         'INVALID_OFFLINE_TAX_SNAPSHOT'
       );
     }
-    sumBucketBase += bucket.taxableBaseCents ?? 0;
-    sumBucketVat += bucket.vatCents ?? 0;
-    sumBucketRecargo += bucket.recargoCents ?? 0;
-    sumBucketTotal += bucket.totalCents ?? 0;
+    const bucketKey = `${bucket.taxTreatment}:${bucket.vatRateBps}:${bucket.recargoRateBps}`;
+    if (seenBucketKeys.has(bucketKey)) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot breakdownByRate contains duplicate rate bucket "${bucketKey}".`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+    seenBucketKeys.add(bucketKey);
+
+    const expectedBucket = expectedBuckets.get(bucketKey);
+    if (
+      !expectedBucket ||
+      bucket.grossBeforeDiscountCents !== expectedBucket.grossBeforeDiscountCents ||
+      bucket.discountCents !== expectedBucket.discountCents ||
+      bucket.taxableBaseCents !== expectedBucket.taxableBaseCents ||
+      bucket.vatCents !== expectedBucket.vatCents ||
+      bucket.recargoCents !== expectedBucket.recargoCents ||
+      bucket.totalCents !== expectedBucket.totalCents ||
+      bucket.lineCount !== expectedBucket.lineCount
+    ) {
+      throw new TaxCalculationError(
+        `Offline tax snapshot breakdownByRate bucket "${bucketKey}" does not reconcile with snapshot lines.`,
+        'INVALID_OFFLINE_TAX_SNAPSHOT'
+      );
+    }
+
+    sumBucketBase += bucket.taxableBaseCents as number;
+    sumBucketVat += bucket.vatCents as number;
+    sumBucketRecargo += bucket.recargoCents as number;
+    sumBucketTotal += bucket.totalCents as number;
   }
   if (
     sumBucketBase !== snap.taxableBaseCents ||

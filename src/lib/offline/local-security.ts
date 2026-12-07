@@ -166,6 +166,23 @@ export async function createDeviceIdentity(
  * Computes a tamper-evident integrity seal over the immutable financial fields of an
  * offline cash sale record bound to the local device fingerprint.
  */
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJsonValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const val = (value as Record<string, unknown>)[key];
+      if (val !== undefined) {
+        sorted[key] = canonicalizeJsonValue(val);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
 export async function computeOfflineSaleIntegritySeal(
   sale: Pick<
     OfflineCashSaleRecord,
@@ -205,7 +222,7 @@ export async function computeOfflineSaleIntegritySeal(
     payload.taxConfigVersion = sale.taxConfigVersion;
   }
   if (sale.taxSnapshot !== undefined && sale.taxSnapshot !== null) {
-    payload.taxSnapshot = sale.taxSnapshot;
+    payload.taxSnapshot = canonicalizeJsonValue(sale.taxSnapshot);
   }
 
   const canonical = JSON.stringify(payload);
